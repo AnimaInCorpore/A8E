@@ -131,6 +131,10 @@ add_executable(A8E
 a8e_configure_target(A8E)
 
 if(BUILD_TESTING)
+  enable_testing()
+  # The probes load the ROM files from the repository root.
+  set(PROBE_ROM_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
+
   add_executable(antic_timing_probe
     tests/antic_timing_probe.c
     ${A8E_CORE_SOURCES}
@@ -140,7 +144,7 @@ if(BUILD_TESTING)
   a8e_configure_target(antic_timing_probe)
 
   add_test(NAME antic_timing_probe COMMAND antic_timing_probe)
-  set_tests_properties(antic_timing_probe PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(antic_timing_probe PROPERTIES WORKING_DIRECTORY "${PROBE_ROM_DIR}")
 
   add_executable(antic_dma_probe
     tests/antic_dma_probe.c
@@ -151,7 +155,7 @@ if(BUILD_TESTING)
   a8e_configure_target(antic_dma_probe)
 
   add_test(NAME antic_dma_probe COMMAND antic_dma_probe)
-  set_tests_properties(antic_dma_probe PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(antic_dma_probe PROPERTIES WORKING_DIRECTORY "${PROBE_ROM_DIR}")
 
   add_executable(antic_graphics_modes_probe
     tests/antic_graphics_modes_probe.c
@@ -162,7 +166,7 @@ if(BUILD_TESTING)
   a8e_configure_target(antic_graphics_modes_probe)
 
   add_test(NAME antic_graphics_modes_probe COMMAND antic_graphics_modes_probe)
-  set_tests_properties(antic_graphics_modes_probe PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(antic_graphics_modes_probe PROPERTIES WORKING_DIRECTORY "${PROBE_ROM_DIR}")
 
   add_executable(pokey_pot_scan_probe
     tests/pokey_pot_scan_probe.c
@@ -173,7 +177,7 @@ if(BUILD_TESTING)
   a8e_configure_target(pokey_pot_scan_probe)
 
   add_test(NAME pokey_pot_scan_probe COMMAND pokey_pot_scan_probe)
-  set_tests_properties(pokey_pot_scan_probe PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(pokey_pot_scan_probe PROPERTIES WORKING_DIRECTORY "${PROBE_ROM_DIR}")
 
   add_executable(cpu_probe
     tests/cpu_probe.c
@@ -184,7 +188,7 @@ if(BUILD_TESTING)
   a8e_configure_target(cpu_probe)
 
   add_test(NAME cpu_probe COMMAND cpu_probe)
-  set_tests_properties(cpu_probe PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(cpu_probe PROPERTIES WORKING_DIRECTORY "${PROBE_ROM_DIR}")
 
   add_executable(system_probe
     tests/system_probe.c
@@ -195,5 +199,16 @@ if(BUILD_TESTING)
   a8e_configure_target(system_probe)
 
   add_test(NAME system_probe COMMAND system_probe)
-  set_tests_properties(system_probe PROPERTIES WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  set_tests_properties(system_probe PROPERTIES WORKING_DIRECTORY "${PROBE_ROM_DIR}")
+
+  add_executable(memory_expansion_probe
+    tests/memory_expansion_probe.c
+    ${A8E_CORE_SOURCES}
+  )
+
+  target_compile_definitions(memory_expansion_probe PRIVATE A8E_ENABLE_TEST_PROBES=1)
+  a8e_configure_target(memory_expansion_probe)
+
+  add_test(NAME memory_expansion_probe COMMAND memory_expansion_probe)
+  set_tests_properties(memory_expansion_probe PROPERTIES WORKING_DIRECTORY "${PROBE_ROM_DIR}")
 endif()

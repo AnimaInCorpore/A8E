@@ -79,6 +79,7 @@ function loadSystem() {
       pokeyPotPrepareSkctlWrite: pokey.potPrepareSkctlWrite,
       pokeyPotStartScan: pokey.potStartScan,
       pokeyRestartTimers: pokey.restartTimers,
+      pokeyArmInactiveTimers: pokey.armInactiveTimers,
       pokeySyncLfsr17: pokey.syncLfsr17,
       pokeySeroutWrite: pokey.seroutWrite,
       pokeySerinRead: pokey.serinRead,

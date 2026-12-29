@@ -3,6 +3,12 @@
 
   function createApi(cfg) {
     const PIXELS_PER_LINE = cfg.PIXELS_PER_LINE;
+    // ANTIC DMA reads, which may see extended memory the CPU does not.
+    const anticRead =
+      cfg.anticRead ||
+      function (ctx, address) {
+        return ctx.ram[address & 0xffff];
+      };
 
     const IO_COLPF0 = cfg.IO_COLPF0;
     const IO_COLPF1 = cfg.IO_COLPF1;
@@ -233,7 +239,7 @@
 
       function loadPlayer(register, offset, vdelayBit) {
         if (pmReceivePlayers && (vdelayHeld & vdelayBit) === 0) {
-          sram[register] = ctx.ram[fetchPmAddr(offset)];
+          sram[register] = anticRead(ctx, fetchPmAddr(offset));
         }
         return 1;
       }
@@ -246,7 +252,7 @@
           if (vdelayHeld & 0x02) keepMask |= 0x0c;
           if (vdelayHeld & 0x04) keepMask |= 0x30;
           if (vdelayHeld & 0x08) keepMask |= 0xc0;
-          const data = ctx.ram[fetchPmAddr(hires ? 768 : 384)] & 0xff;
+          const data = anticRead(ctx, fetchPmAddr(hires ? 768 : 384));
           sram[IO_GRAFM_TRIG1] =
             (sram[IO_GRAFM_TRIG1] & keepMask) | (data & ~keepMask & 0xff);
         }
