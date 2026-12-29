@@ -16,6 +16,9 @@ All notable changes to this project will be documented in this file.
 - The assembler editor of `jsA8E` opens directly below the display.
 - The release files for macOS and Windows (MinGW) contain SDL 2 and need no other library. The macOS file without `arm64` in its name is for Intel Macs. The files of v1.4.0 were replaced accordingly.
 
+### Fixed
+- Wrong colors in `jsA8E` after a site update, when the browser combined the new program with an outdated shader from its cache.
+
 ## v1.4.0 - 2026-12-29
 
 ### Added

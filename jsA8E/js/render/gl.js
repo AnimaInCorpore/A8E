@@ -103,7 +103,10 @@
   let shaderSourcePromise = null;
 
   function fetchShaderText(url) {
-    return fetch(url).then(function (resp) {
+    // Always ask the server whether the shader changed: the worker's requests
+    // are not refreshed by a hard reload, and an outdated shader does not match
+    // this file.
+    return fetch(url, { cache: "no-cache" }).then(function (resp) {
       if (!resp.ok)
         {throw new Error(
           "A8EGlRenderer: failed to fetch shader: " +
