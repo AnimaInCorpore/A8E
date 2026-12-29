@@ -102,7 +102,7 @@ cmake --build build/msvc --config Release
 
 ### Windows - MSYS2 / MinGW-w64
 
-Produces a standalone `.exe` (statically linked, no external DLLs required).
+Produces an `.exe` that needs `SDL2.dll` and `SDL3.dll` beside it or in the `PATH`: the SDL 2 package of MSYS2 is a layer that loads SDL 3 at run time.
 
 #### Prerequisites
 - Open the [MSYS2](https://www.msys2.org/) MinGW x64 shell and install tools:
@@ -117,6 +117,15 @@ cmake --build build/mingw -j
 ```
 
 *Executable output: `build/mingw/A8E/A8E.exe`*
+
+For a standalone `.exe`, build SDL 2 from its [official source](https://github.com/libsdl-org/SDL/releases/tag/release-2.32.10) as a static library and link that, as the release build in `.github/workflows/build.yml` does:
+```sh
+cmake -S SDL2-2.32.10 -B build/sdl2 -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release \
+  -DSDL_SHARED=OFF -DSDL_TEST=OFF -DCMAKE_INSTALL_PREFIX="$(cygpath -m "$PWD")/build/sdl2-static"
+cmake --build build/sdl2 -j
+cmake --install build/sdl2
+```
+Then add `-DSDL2_DIR="$(cygpath -m "$PWD")/build/sdl2-static/lib/cmake/SDL2"` to the first command above.
 
 ---
 
@@ -138,6 +147,8 @@ cmake --build build -j
 ---
 
 ### macOS (Homebrew)
+
+The result needs Homebrew's SDL on the machine that runs it. The release files link SDL 2 statically and run on macOS 11 and later.
 
 #### Prerequisites
 ```sh

@@ -8,6 +8,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 - The CRT shader of `jsA8E` reads 9 instead of 16 texels per screen pixel and draws the same picture faster.
+- The release files for macOS and Windows (MinGW) contain SDL 2 and need no other library. The macOS file without `arm64` in its name is for Intel Macs. The files of v1.4.0 were replaced accordingly.
 
 ## v1.4.0 - 2026-12-29
 
