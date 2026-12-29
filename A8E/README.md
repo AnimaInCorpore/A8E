@@ -2,7 +2,7 @@
 
 > Hardware emulation reference: Before implementing any Atari 800 XL PAL machine related hardware emulation, use the [AHRM](/AHRM/index.md) as reference.
 
-A native Atari 800 XL emulator written in C, utilizing SDL 1.2 style headers (`<SDL/SDL.h>`).
+A native Atari 800 XL emulator written in C, using SDL 2 (`<SDL2/SDL.h>`).
 
 ## Table of Contents
 
@@ -26,13 +26,7 @@ To run A8E, the following ROM files must be present in your current working dire
 
 ## Current Emulation Status
 
-The native core includes the current raster-timing pass:
-
-- visible scanlines draw playfield/background state on the per-color-clock path
-- visible player/missile output is interleaved on the scanline timing path
-- visible blank/background-only lines spend the leading color-burst clocks invisibly before drawing the rest of the line
-
-The native timing pass now covers the legacy-style active-line geometry, HSCROL handling, visible PMG interleaving, and blank-line color-burst behavior. Remaining work is continued regression verification against real raster-effect content and any localized title-specific differences that turn up during that sweep. See [../legacy/COLOR_CLOCK_ACCURACY.md](../legacy/COLOR_CLOCK_ACCURACY.md) for the current verification status.
+The native core emulates the machine cycle by cycle, with the same model as the browser version. See the [main README](../README.md#current-emulation-status) for an overview and [the hardware model](../implementation/HARDWARE_MODEL.md) for details and known deviations.
 
 **Command Line:**
 ```text
@@ -56,7 +50,7 @@ For standard keyboard, joystick, and console mappings, please see the [main READ
 | **Alt+Enter** | Toggle fullscreen / windowed mode at runtime. |
 | **Alt+F4** | Quit the emulator (standard OS close shortcut). |
 | **F11** | Turbo mode (hold) + attempts to reload `D1.ATR` from the current directory (case-sensitive on UNIX-like systems). |
-| **F12** | Start live CPU disassembly. *Note: This is a one-way latch and requires the `ENABLE_VERBOSE_DEBUGGING` compile flag. Restart the emulator to stop.* |
+| **F12** | Start live CPU disassembly, one instruction per scan line. *Note: This is a one-way latch and requires the `ENABLE_VERBOSE_DEBUGGING` compile flag. Restart the emulator to stop.* |
 
 ---
 

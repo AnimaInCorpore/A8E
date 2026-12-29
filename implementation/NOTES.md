@@ -10,6 +10,7 @@ Process rule: review this file before planning any improvement, and update it af
 ## Project Paths
 - `A8E/` -> native C implementation.
 - `jsA8E/` -> browser JavaScript implementation.
+- `implementation/HARDWARE_MODEL.md` -> what both cores emulate, how exact it is, and the known deviations.
 - `implementation/A8E/` -> native C implementation notes.
 - `implementation/jsA8E/` -> browser JavaScript implementation notes.
 
@@ -17,6 +18,8 @@ Process rule: review this file before planning any improvement, and update it af
 - Keep entries short and practical.
 - Add/update notes when behavior or structure changes.
 - Maintain a short `Files` list for fast navigation.
+- Describe hardware behavior and deviations once, in the hardware model. Port notes only say how the code does it.
+- Findings that help other projects go to "Reusable Findings" in the hardware model, with evidence, scope and status.
 
 ## Notes Template
 - Files: key files to open first.
@@ -25,6 +28,10 @@ Process rule: review this file before planning any improvement, and update it af
 - Notes: short implementation details (simplified).
 - Issues: known issues, limitations, or missing implementation items.
 - Todo: next improvements or checks.
+
+## Both Cores
+- [Hardware Model](HARDWARE_MODEL.md)
+- [Verification checklist](../legacy/COLOR_CLOCK_ACCURACY.md)
 
 ## A8E (C) Implementation Notes
 - [CPU (6502)](A8E/CPU.md)
@@ -47,7 +54,7 @@ Process rule: review this file before planning any improvement, and update it af
 
 ## AHRM Discrepancies
 
-`AHRM/` is a verbatim transcription (the manual may only be redistributed verbatim), so its printed errors and internal contradictions stay in place. When sections disagree, both cores follow the register pages (ch. 14), the tables and the more specific statement. Confirmed on 2026-09-22 by comparing the sections involved:
+`AHRM/` is a verbatim transcription (the manual may only be redistributed verbatim), so its printed errors and internal contradictions stay in place. When sections disagree, both cores follow the register pages (ch. 14), the tables and the more specific statement. Confirmed by comparing the sections involved, on 2026-09-22 unless noted:
 
 - 5.7 says a pending interrupt sets its IRQST bit "to a 1"; 14.4 gives 0 = pending (active low, as on hardware). The cores follow 14.4.
 - 5.7 says the serial-output-complete IRQ (bit 3) fires even with IRQEN bit 3 clear; 14.4 says setting IRQEN bit 3 fires it while the output is idle. The cores require the enable (14.4).
@@ -61,8 +68,23 @@ Process rule: review this file before planning any improvement, and update it af
 - 5.3 prints the 4-bit polynomial period as "N bits"; it is 15.
 - Pulled-up `$FF` reads of undriven addresses and refresh/virtual-DMA overlaps come from the XL data-bus pull-ups (2.3); 4.14 itself only says "floating bus data being used".
 - 3.5 describes SHA as ANDing with the base high byte, while SHX and SHS in the same section AND with "the high byte + 1". The cores use high byte + 1 for SHA as well, consistent with SHX/SHS and the Lorenz suite the cores were aligned with on 2026-03-26.
+- 5.3 puts the second reload of a linked pair with AUDF1 = AUDF2 = 0 at T+9; its own period of N+7 gives T+10, three cycles after STIMER plus seven. The cores follow the period (2026-12-29).
+- 4.12 suppresses playfield DMA on cycles "105-111 and 0" in one place and on 105-113 in another, where it starts again at cycle 0; 4.14 still allows cycle 105. The cores block cycles 106-113 (2026-12-29).
 
 ## Recent Improvements
+
+Entries describe the code on their date. Files and functions named in older entries may be gone; the per-mode renderers in `jsA8E/js/core/playfield/` and their tests were replaced on 2026-12-29.
+
+- 2026-12-29: both cores (`A8E/{6502,Antic,Gtia,Pia,Pokey,AtariIo}.{c,h}`, `A8E/tests/*`, `jsA8E/js/core/*`, `jsA8E/js/audio/runtime.js`, `jsA8E/tests/*`) now run the machine cycle by cycle as the [hardware model](HARDWARE_MODEL.md) describes.
+  - CPU: instructions execute on their last bus cycle and poll interrupts on the second to last one. WSYNC is a halt window instead of a jump of the cycle counter.
+  - ANTIC: the DMA clock and shift clock of AHRM 4.12 replace fetch tables and one renderer per mode. Fetches without DMA load the CPU's bus byte, and chips answer ANTIC's reads.
+  - GTIA: one output stage for all modes with the delays of AHRM 6.10, so register writes no longer show 9-11 color clocks too late. Adds the odd HSCROL and mode 10 behavior, GTIA modes on every ANTIC mode, objects that run through blanking, and CONSOL output bits.
+  - POKEY: one set of event-driven timers drives IRQs and audio, with free-running 15/64 kHz clocks, linked timers, two-tone resync, asynchronous receive, the noise of AHRM 5.5, and the amplifier stages and speaker line of AHRM E.3-E.5. The keyboard is a key matrix with overrun.
+  - SIO: the command line (PIA CB2) frames commands instead of counting bytes.
+  - Tests: 11 JavaScript test files that only covered the removed renderers were replaced by `antic_playfield_dma`, `playfield_rendering`, `gtia_rendering` and `cpu_bus_timing`, which mirror the native probes.
+  - The JavaScript core runs about 200 instead of 135 frames per second headless. Snapshots from before still load.
+
+- 2026-12-29: browser interface (`jsA8E/{index.html,style.css,icons.svg}`, `jsA8E/js/app/*.js`, `jsA8E/js/core/app_proxy.js`): new look after the 800 XL and the CX40, with the on-screen keyboard modeled after photos of the real machine. No assets from other servers any more. Fixed: Start stayed disabled and toggles showed "off" in worker mode, SHIFT and CONTROL lost their latch on a mouse click, the page was too wide on phones, the stick stuck after losing the focus, the backslash key typed two characters, and disk errors only went to the console. Buttons, panels, breakpoints and the assembler divider work by keyboard. Details in [UI](jsA8E/UI.md).
 
 - 2026-11-17: `A8E/{Pokey.c,Pokey.h,AtariIo.c,AtariIo.h}`, `A8E/tests/system_probe.c`, `jsA8E/js/core/{pokey,pokey_sio,io,antic,atari,state,memory,hw}.js`, `jsA8E/tests/pokey_sio.test.js`: POKEY and the SIO drive follow the AHRM more closely in both cores. RANDOM tracks the 17-bit counter every cycle, now also with audio closed in the native core (it read a frozen `$FF` there), and reads the 9-bit counter when AUDCTL bit 7 is set; the `(lfsr9 >> 1) & $FF` mapping matches all 511 entries of the 14.4 table (5.5, 14.4). AUDF `$00` is a divisor of 1 instead of "no timer", and initialization mode stops only the 15/64 kHz clocks and the polynomials, not the 1.79 MHz channels (5.2, 5.3). SERIN is a latch filled when a byte arrives, so reads have no side effects (the native core used to pop its SIO buffer on every read, underflow the count and read past the buffer); the drive paces bytes from the previous arrival, a byte that arrives while IRQST bit 5 is still pending clears SKSTAT bit 5, and SKRES sets SKSTAT bits 5-7 again (5.6, 14.4). Every SEROUT write schedules output-needed and output-complete from the shift timing (2 timer-4 periods per bit, 10 bits per byte), so a lone byte, a bad frame or a printer frame no longer leaves IRQST bit 3 busy forever. The drive ignores other device IDs and bad command checksums (the OS times out with 138 instead of seeing a NAK; the native core used to serve every ID from D1's image), NAKs unknown commands, waits 3000 cycles between ACK and Complete (the XL OS misses a Complete that follows the ACK immediately), answers Status with `$10`/`$30`/`$90 $FF $E0 $00` and returns a `$FFFF`-terminated bad-sector list for Format (9.1, 10.2). JS `antic.js` now clears each serial event deadline before running its handler, so a handler can schedule the next byte. `d1.atr` boots into its game in both cores, a little faster than before; without a disk the boot now waits for the OS SIO timeout, as on hardware.
 

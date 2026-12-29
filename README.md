@@ -27,21 +27,15 @@ https://www.virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf
 
 ## Current Emulation Status
 
-Recent raster-timing work landed in both cores:
+Both implementations emulate the same machine, a PAL Atari 800 XL (NTSC and extended memory are options), and follow the AHRM cycle by cycle:
 
-- Visible scanlines now render playfield/background state on the per-color-clock path.
-- Visible player/missile output is interleaved on the scanline timing path in both implementations.
-- Visible blank/background-only lines now spend the initial color-burst clocks invisibly before drawing the live-read remainder of the line.
-- The VBI follows the AHRM cycle-7 NMIST / cycle-8 NMI model with full NMIEN cycle-7/8 gating, matching the DLI path.
-- Vertical scrolling runs on a live 4-bit mode-line row counter with the AHRM VSCROL deadlines (entry latch at cycle 0, exit comparison through cycle 108, DLI decision through cycle 5), enabling GTIA 9++-style extended mode lines and mid-line VSCROL rewrites.
-- Mid-scanline CHBASE writes latch with the AHRM 2-color-clock delay in both cores.
+- **CPU:** all documented and undocumented 6502 opcodes. Registers are read and written on the real bus cycle, and interrupts and WSYNC follow the hardware timing.
+- **ANTIC:** display list, playfield and player/missile DMA on their real cycles, scrolling including mid-line changes, DLI and VBI timing, refresh.
+- **GTIA:** priorities, collisions, GTIA modes and hires at color-clock resolution. Register writes show up where they do on hardware.
+- **POKEY:** sound, timers and IRQs from the same counters, noise, serial port, keyboard and paddles.
+- **SIO:** disk drive D1: with ATR and XEX files. The browser version's automation API can also mount D2: to D8:.
 
-The implementation pass for legacy-style per-color-clock rendering is now in place in both cores. Remaining work is verification against real raster-effect content and closing any title-specific differences that show up during that sweep.
-
-- regression verification against real raster-effect content (including VSCROL corner-case titles such as Atomix Plus! and GTIA 9++ demos)
-- follow-up on any localized title-specific timing differences found during that verification
-
-For the current verification checklist and signoff notes, see [legacy/COLOR_CLOCK_ACCURACY.md](legacy/COLOR_CLOCK_ACCURACY.md).
+Not emulated: light pens, cassettes, PIA interrupts, the exact timing of real disk drives, and a few rare chip effects. [The hardware model](implementation/HARDWARE_MODEL.md) describes the emulation in detail and lists every known deviation. Open checks with real software are in [the verification checklist](legacy/COLOR_CLOCK_ACCURACY.md).
 
 ## ROM Requirements
 
@@ -91,6 +85,21 @@ cmake --build build -j
 ```
 
 Ensure `ATARIXL.ROM` and `ATARIBAS.ROM` are in the current working directory before starting.
+
+## Tests
+
+The native probes and the JavaScript tests check the same hardware behavior. The probes need the ROM files in the repository root.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+```sh
+cd jsA8E
+npm run test:automation
+```
 
 ## Controls
 

@@ -2,11 +2,16 @@
 
 > Hardware emulation reference: Before implementing any Atari 800 XL PAL machine related hardware emulation, use the [AHRM](/AHRM/index.md) as reference.
 
-- Files: `A8E/6502.c`, `A8E/6502.h`, `A8E/tests/cpu_probe.c`
-- Purpose: emulate 6502 instruction execution and cycle behavior.
-- Status: verified on 2026-09-22 (`implemented`).
-- Notes: opcode handling and flags are cycle-driven and act as base timing for other chips. The fake6502-compatible undocumented opcode set covers `ANE`/`LXA` plus `ARR`/`LAS`/`SHA`/`SHX`/`SHY`/`TAS`/`RRA`/`SBX`, including the `SHX`/`SHY` store-address quirk. `$EB` is an alias of `SBC #imm`. The 12 KIL/JAM opcodes (`$02`, `$12`, ..., `$F2`) set `cHaltedFlag`: the CPU stops fetching, ignores NMI/IRQ, and only advances the cycle counter until `_6502_Reset` (AHRM 3.5). Decimal mode follows the NMOS 6502 (AHRM 3.2): `ADC` takes N/V from the intermediate sum after the low-nibble fix-up and Z from the binary sum; `SBC` sets all flags from the binary result; neither takes an extra cycle (that is 65C02 behavior), so `RRA`/`ISC` keep their base timing too. `cIrqPendingFlag` is the IRQ line level driven by POKEY (AHRM 5.7): the CPU takes the IRQ at an instruction boundary while it is set and I is clear, without consuming it, so an unacknowledged source re-enters after RTI and no stale IRQ bursts remain after the source is cleared. `_6502_Reset` leaves the line alone because POKEY is not reset by the Reset key.
-- Issues (both cores, from the 2026-11-17 AHRM audit):
-  - Instructions run atomically at their first cycle, so every bus access happens at instruction start instead of its real cycle (STA abs 2 cycles early, RMW 4; AHRM 3.3). Only the CHBASE latch and WSYNC compensate; color/HPOS/PRIOR writes, VCOUNT/NMIST reads and the NMIEN cycle-7/8 gating see early timing.
-  - Interrupts are polled at every instruction start: no penultimate-cycle sampling, no CLI/SEI/PLP one-instruction delay, no taken-branch delay, no NMI hijack of an IRQ/BRK sequence (AHRM 3.4, 4.8). The first VBI handler instruction starts about 3 cycles earlier than the AHRM's cycle 17, and a handler's first instruction is not guaranteed to run before the next interrupt.
-- Todo: keep CPU timing notes aligned with `jsA8E/` behavior changes and future undocumented-opcode additions.
+- Files: `A8E/6502.c`, `A8E/6502.h`, `A8E/tests/cpu_probe.c`, `A8E/tests/antic_timing_probe.c`, `A8E/tests/antic_dma_probe.c`
+- Purpose: execute 6502 instructions on their real bus cycles.
+- Status: verified on 2026-12-29 (`implemented`).
+- Model: timing, interrupts, WSYNC and the known deviations are described once for both cores in the [hardware model](../HARDWARE_MODEL.md#cpu).
+- Notes:
+  - `_6502_Clock(ctx, cycle, dma)` runs one bus cycle. The first cycle of an instruction decodes it and adds its length to `llCycleCounter`; the last one executes it. A cycle that ANTIC takes only moves `llCycleCounter` on.
+  - `_6502_Nmi` sets the edge latch `cNmiPendingFlag`. `cIrqPendingFlag` is the level of the IRQ line, which `Pokey_UpdateIrqLine` drives. `_6502_Clock` latches both at the end of every cycle, and instructions poll the latched values.
+  - `llHaltStartCycle` and `llHaltEndCycle` are the WSYNC window; `Antic_WSYNC` sets them.
+  - `_6502_BusByte` gives the byte on the CPU's bus for ANTIC and GTIA fetches without DMA. `_6502_Read` reads an address the way the CPU does.
+  - `_6502_Run` runs until a cycle. The event function draws whole scan lines and clocks the CPU with them, so one call can run many instructions. `_6502_Execute` runs one instruction without the beam and is only used outside a line and by the probes.
+  - The access functions of I/O addresses get `NULL` for a read and a pointer to the value for a write.
+- Issues: see [known deviations](../HARDWARE_MODEL.md#known-deviations).
+- Todo: none.

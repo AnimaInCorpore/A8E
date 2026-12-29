@@ -3,10 +3,15 @@
 > Hardware emulation reference: Before implementing any Atari 800 XL PAL machine related hardware emulation, use the [AHRM](/AHRM/index.md) as reference.
 
 - Files: `A8E/Pia.c`, `A8E/Pia.h`, `A8E/tests/system_probe.c`, `A8E/tests/memory_expansion_probe.c`
-- Purpose: manage port control and ROM/bank switching control paths.
-- Status: verified on 2026-09-22 (`partial`).
-- Notes: port state affects system mapping and input/control behavior. PORTA/PORTB reach the direction register or the I/O register depending on PACTL/PBCTL bit 2. Port A keeps ORA in `SRAM[IO_PORTA]`, DDRA in `cValuePortA`, and the joystick input in `RAM[IO_PORTA]`; a data-mode read returns `input & (ORA | ~DDRA)`, so output bits read as the AND of ORA and the external line (AHRM 2.5, needed by Caverns of Mars). ORA, DDRA and PACTL power on as `$00` (AHRM 14.5). PACTL/PBCTL read back bits 0-5 as written (AHRM 14.5). Port B keeps DDRB in `cValuePortB` and ORB in `cOutputPortB`; `Pia_PortBPins` gives the pins, ORB on outputs and the `$FF` pull-ups on inputs, which is both what a data-mode read returns and what drives the memory map (AHRM 2.5). `Pia_ApplyPortB` maps the ROMs and the extended memory window for the pins: BASIC only with bit 1 low and no CPU window reusing it, self-test only with bit 7 low, the OS ROM on and no CPU window reusing bit 7 (AHRM 2.6, 2.7 Table 1). `Pia_SwitchCpuWindow` swaps the selected 16K bank into `$4000-$7FFF`; `pAnticWindow` points ANTIC at its bank when its window is on (bit 5 on 130XE/COMPY, bit 4 on RAMBO profiles). `Pia_Reset` (Reset key) clears every register, so all port B lines become pulled-up inputs: OS ROM in, BASIC, self-test and the expansion windows out (AHRM 2.4, 2.5, 2.6).
-- Issues:
-  - The floating-input decay of AHRM 2.5 is not modeled; port B inputs always read the pull-ups.
-  - The CA1/CA2/CB1/CB2 interrupt flags (PACTL/PBCTL bits 7-6) and the PIA IRQ line are not modeled.
-- Todo: add short notes when bank/port side effects are changed.
+- Purpose: joystick ports, memory banking and the SIO command line.
+- Status: verified on 2026-12-29 (`partial`: no interrupts).
+- Notes:
+  - PACTL and PBCTL bit 2 choose between direction and output register. Both control registers read back bits 0-5 as written (AHRM 14.5).
+  - Port A: ORA is in `SRAM[IO_PORTA]`, DDRA in `cValuePortA`, the joystick lines in `RAM[IO_PORTA]`. A read returns `input & (ORA | ~DDRA)`, so an output bit reads as the AND of ORA and the line (AHRM 2.5; Caverns of Mars needs it).
+  - Port B: DDRB is in `cValuePortB`, ORB in `cOutputPortB`. `Pia_PortBPins` gives ORB on outputs and the pull-ups on inputs; that is what a read returns and what drives the memory map.
+  - `Pia_ApplyPortB` maps the ROMs and the extended memory windows (AHRM 2.6, 2.7). BASIC needs bit 1 low, the self-test ROM bit 7 low and the OS ROM on. Expansions that reuse bits 1 and 7 for banks force both ROMs off while the CPU window is open.
+  - `Pia_SwitchCpuWindow` swaps the selected 16K bank into `$4000-$7FFF`; `pAnticWindow` points ANTIC at its bank when its own window is open (bit 5 on 130XE and COMPY).
+  - A PBCTL write that changes CB2 moves the SIO command line (`Pokey_SioCommandLine`, AHRM 9.1).
+  - `Pia_Reset` clears every register, so port B reads the pull-ups: OS ROM in, everything else out (AHRM 2.4-2.6).
+- Issues: the interrupt flags and the IRQ of CA1, CA2, CB1 and CB2 are missing; open inputs do not decay (AHRM 2.5).
+- Todo: none.

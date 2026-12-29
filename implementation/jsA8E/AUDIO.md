@@ -2,10 +2,14 @@
 
 > Hardware emulation reference: Before implementing any Atari 800 XL PAL machine related hardware emulation, use the [AHRM](/AHRM/index.md) as reference.
 
-- Files: `jsA8E/js/audio/runtime.js`, `jsA8E/js/audio/worklet.js`
-- Purpose: output low-latency emulator audio in the browser.
-- Status: verified on 2026-02-23 (`implemented`).
-- Notes: AudioWorklet sample-queue path is preferred, with ScriptProcessor fallback for compatibility. POKEY-driven filter behavior is preserved by the core emulation path. The core mixer (`js/core/pokey.js`) follows the AHRM E.2 DAC bit weights and output saturation like the native core, and scales to the PAL or NTSC CPU clock.
-- Issues: ScriptProcessor fallback can increase latency and is only a compatibility path.
-- Todo: note any latency/buffer changes and audible side effects.
-
+- Files: `jsA8E/js/core/pokey.js`, `jsA8E/js/audio/runtime.js`, `jsA8E/js/audio/worklet.js`
+- Purpose: bring POKEY's sound to the browser with little delay.
+- Status: verified on 2026-12-29 (`implemented`; pitch and speed measured in Chrome and Firefox).
+- Model: channels, mixer, amplifier stages and the speaker line are described in the [hardware model](../HARDWARE_MODEL.md#pokey).
+- Notes:
+  - `pokey.sync` renders samples up to a cycle, so a register write takes effect on its own cycle. Without an audio context the timers still run.
+  - `AudioWorklet` plays the samples; `ScriptProcessorNode` is the fallback for old browsers.
+  - The fill level of the queue steers the sample length by at most 0.5 %. The deadband and the slow change keep the pitch steady.
+  - Turbo makes a sample cover four times the cycles instead of playing four times the samples.
+- Issues: the `ScriptProcessorNode` fallback has more delay.
+- Todo: none.

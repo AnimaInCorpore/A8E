@@ -13,13 +13,7 @@ Browser-based Atari 800 XL emulator port of the native C/SDL `A8E` implementatio
 
 ## Current Emulation Status
 
-The current JS renderer includes the recent raster-timing pass:
-
-- visible playfield/background rendering is on the per-color-clock path
-- visible player/missile output is interleaved on the scanline timing path
-- visible blank/background-only lines now spend the leading color-burst clocks invisibly before drawing the rest of the line
-
-The browser timing pass now covers the legacy-style active-line geometry, HSCROL handling, visible PMG interleaving, and blank-line color-burst behavior. Remaining work is broader regression verification against raster-effect content and any localized title-specific differences that show up during that sweep. The current verification checklist lives in [../legacy/COLOR_CLOCK_ACCURACY.md](../legacy/COLOR_CLOCK_ACCURACY.md).
+The JavaScript core emulates the machine cycle by cycle, with the same model as the native version. See the [main README](../README.md#current-emulation-status) for an overview and [the hardware model](../implementation/HARDWARE_MODEL.md) for details and known deviations.
 
 ## Run
 
@@ -30,9 +24,9 @@ python -m http.server 8000
 # open http://localhost:8000/jsA8E/
 ```
 
-## Build Version Tooltip
+## Build Version
 
-- Tooltip version text is loaded from `jsA8E/version.json` at runtime.
+- The version text in the help (`?`) is loaded from `jsA8E/version.json` at runtime.
 - The GitHub workflow `.github/workflows/update-jsa8e-version.yml` updates that file automatically when a release is published.
 - Local/manual update is just:
   - set `jsA8E/version.json` to the new tag (for example `v1.1.0`)
@@ -51,7 +45,7 @@ Behavior:
 - Load ROMs via the top bar file inputs, or
 - Serve from repo root and let auto-load try `../ATARIXL.ROM` and `../ATARIBAS.ROM`.
 - Disk image/program load (`Load Disk`) accepts `.atr`, `.xex`, and `.zip`.
-  - `.zip` archives are scanned for the first `.atr` (preferred) or `.xex` entry and loaded directly.
+  - `.zip` archives are scanned for the first `.atr` (preferred) or `.xex` entry and loaded directly. This uses the browser's `DecompressionStream`; no library is loaded.
   - `.xex` files are converted in-memory to an ATR-compatible boot stream using the same XEX boot loader logic as the native path.
 
 ## Controls
@@ -71,8 +65,8 @@ Additional browser-only triggers:
 - CPU Turbo (`~4x` speed multiplier)
 - SIO Turbo (accelerates SIO transfer timing only)
 - Audio On/Off
-- On-screen joystick panel toggle
-- On-screen Atari keyboard toggle
+- On-screen joystick panel toggle (drag the stick; the fire button takes a second finger, or Space/Enter when focused)
+- On-screen 800 XL keyboard toggle (SHIFT and CONTROL latch for the next key; RESET is the warm reset like F5, POWER switches the machine off and on)
 - Keyboard map toggle (translated symbol mapping for local keyboard layouts vs. original Atari layout)
 - Option-on-Start toggle (hold OPTION during boot, BASIC-off style boot behavior)
 - Video selector: PAL or NTSC (262 lines, 60 Hz, NTSC palette). The choice is stored in the browser; switching reloads the page, so mounted disks are unloaded.
