@@ -412,11 +412,11 @@
     };
     let stickPointerId = null;
     let firePointerId = null;
-    // Joystick geometry in units of the SVG viewBox (320 x 356).
+    // Joystick geometry in units of the SVG viewBox (320 x 320).
     const JOYSTICK_ART_WIDTH = 320;
     const JOYSTICK_GRIP_X = 160;
-    const JOYSTICK_GRIP_Y = 176;
-    const JOYSTICK_MAX_TILT = 38;
+    const JOYSTICK_GRIP_Y = 164;
+    const JOYSTICK_MAX_TILT = 42;
     const JOYSTICK_DEAD_ZONE = 9;
     // Eight equal sectors: a direction counts from sin(22.5 deg) on.
     const JOYSTICK_SECTOR = 0.3827;
@@ -589,15 +589,8 @@
 
     function focusCanvas(preventScroll) {
       if (!canvas || typeof canvas.focus !== "function") return;
-      if (!preventScroll) {
-        canvas.focus();
-        return;
-      }
-      try {
-        canvas.focus({ preventScroll: true });
-      } catch {
-        // Do not fallback to plain focus here; it would scroll the viewport.
-      }
+      if (!preventScroll) canvas.scrollIntoView({ block: "nearest" });
+      canvas.focus({ preventScroll: true });
     }
 
     function getFullscreenElement() {
@@ -1070,8 +1063,8 @@
       const dy = (clientY - rect.top) / scale - JOYSTICK_GRIP_Y;
       const distance = Math.hypot(dx, dy);
       const tilt = distance > JOYSTICK_MAX_TILT ? JOYSTICK_MAX_TILT / distance : 1;
-      joystickArea.style.setProperty("--tilt-x", (dx * tilt).toFixed(1) + "px");
-      joystickArea.style.setProperty("--tilt-y", (dy * tilt).toFixed(1) + "px");
+      joystickArea.style.setProperty("--tilt-x", (dx * tilt).toFixed(1));
+      joystickArea.style.setProperty("--tilt-y", (dy * tilt).toFixed(1));
 
       const threshold =
         distance > JOYSTICK_DEAD_ZONE ? distance * JOYSTICK_SECTOR : Infinity;
@@ -1681,7 +1674,10 @@
       resolveDiskInputFile,
     );
 
-    // Drag-and-drop ATR/XEX/ZIP onto the screen area.
+    // Drag-and-drop ATR/XEX/ZIP and assembler sources onto the screen area or
+    // the assembler editor.
+    let assemblerUi = null;
+
     function isDiskFileName(name) {
       const ext = getLowercaseExtension(name);
       return ext === ".atr" || ext === ".xex" || ext === ".zip";
@@ -1730,6 +1726,17 @@
             return;
           }
         }
+        const source = Array.from(files).find(function (file) {
+          return getLowercaseExtension(file.name) === ".asm";
+        });
+        if (source && assemblerUi) {
+          try {
+            await assemblerUi.runDroppedSources(files);
+          } catch (e) {
+            reportLoadError(source.name, e);
+          }
+          return;
+        }
       }
 
       // Fallback: URL dragged from another browser window (text/uri-list).
@@ -1756,29 +1763,37 @@
       }
     }
 
-    if (screenViewport) {
-      screenViewport.addEventListener("dragover", function (e) {
-        if (!e.dataTransfer) return;
+    // With filesOnly the zone leaves dragged text to the browser.
+    function attachDropZone(zone, filesOnly) {
+      if (!zone) return;
+      function isAccepted(e) {
+        return (
+          !!e.dataTransfer &&
+          (!filesOnly || Array.from(e.dataTransfer.types).includes("Files"))
+        );
+      }
+      zone.addEventListener("dragover", function (e) {
+        if (!isAccepted(e)) return;
         e.preventDefault();
         e.stopPropagation();
-        screenViewport.classList.add("drag-over");
+        zone.classList.add("drag-over");
       });
-      screenViewport.addEventListener("dragleave", function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!screenViewport.contains(e.relatedTarget)) {
-          screenViewport.classList.remove("drag-over");
-        }
+      zone.addEventListener("dragleave", function (e) {
+        if (!zone.contains(e.relatedTarget)) zone.classList.remove("drag-over");
       });
-      screenViewport.addEventListener("drop", function (e) {
+      zone.addEventListener("drop", function (e) {
+        zone.classList.remove("drag-over");
+        if (!isAccepted(e)) return;
         e.preventDefault();
         e.stopPropagation();
-        screenViewport.classList.remove("drag-over");
         handleScreenDrop(e.dataTransfer).catch(function (err) {
           console.error("Drop error:", err);
         });
       });
     }
+
+    attachDropZone(screenViewport, false);
+    attachDropZone(document.getElementById("assemblerPanel"), true);
 
     // Keyboard input forwarded to emulator.
     function isMetaKeyEvent(e) {
@@ -1881,7 +1896,7 @@
     }
 
     if (window.A8EAssemblerUI && app) {
-      window.A8EAssemblerUI.init({
+      assemblerUi = window.A8EAssemblerUI.init({
         app: app,
         panel: document.getElementById("assemblerPanel"),
         button: btnAssembler,

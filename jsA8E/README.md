@@ -89,6 +89,7 @@ The H: device panel exposes a virtual host filesystem to the emulated Atari.
 The built-in 6502 assembler editor integrates with HostFS.
 
 - Source files are read from and written to HostFS (`H:`).
+- Drop an `.asm` file on the display or the editor to open, assemble and run it. Drop its include files together with it; they are stored in HostFS.
 - **Assemble** compiles the source and writes a `.XEX` to HostFS.
 - **Run** saves, assembles, loads the resulting XEX into D1:, and starts the emulator.
 

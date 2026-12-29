@@ -14,6 +14,7 @@
     "",
   ].join("\n");
 
+  const Util = window.A8EUtil;
   const AssemblerCore = window.A8EAssemblerCore || null;
   const MNEMONIC_KEYWORDS = new Set(
     AssemblerCore && Array.isArray(AssemblerCore.mnemonicKeywords)
@@ -951,16 +952,26 @@
         setStatus("Source file not found on HostFS: " + selected, "error");
         return;
       }
+      showSource(selected, data);
+      setStatus("Loaded " + selected + " from HostFS.", "success");
+    }
+
+    function showSource(name, data) {
       editor.value = decodeBytesToText(data);
       editor.selectionStart = 0;
       editor.selectionEnd = 0;
       editor.scrollTop = 0;
       editor.scrollLeft = 0;
-      sourceNameInput.value = selected;
+      sourceNameInput.value = name;
       clearLineAddressMaps();
       queueHighlightRefresh();
       clearErrorList();
-      setStatus("Loaded " + selected + " from HostFS.", "success");
+    }
+
+    function hasUnsavedSource() {
+      if (!editor.value.trim() || editor.value === DEFAULT_SOURCE_TEMPLATE) return false;
+      const saved = hostFs.readFile(normalizeFsName(sourceNameInput.value, ".ASM"));
+      return !saved || decodeBytesToText(saved).replace(/\r\n?/g, "\n") !== editor.value;
     }
 
     function saveToHostFs() {
@@ -1058,6 +1069,35 @@
       setStatus(
         "Assembled " + built.outputName + " (" + built.result.bytes.length + " bytes)." + runText + suffix,
         "success",
+      );
+    }
+
+    // Opens the first dropped .asm file, assembles and runs it. The other
+    // source files go to HostFS, where .include finds them.
+    async function runDroppedSources(fileList) {
+      const files = Array.from(fileList).filter(function (file) {
+        return isSourceFileName(file.name);
+      });
+      const main = files.find(function (file) {
+        return /\.asm$/i.test(file.name);
+      });
+      if (
+        hasUnsavedSource() &&
+        !window.confirm("Replace the unsaved source " + sourceNameInput.value + " in the editor?")
+      ) {
+        return;
+      }
+      for (const file of files) {
+        const data = new Uint8Array(await Util.readFileAsArrayBuffer(file));
+        // HostFS cuts names at the first dot, so only the last one may stay.
+        if (file === main) showSource(normalizeFsName(file.name.replace(/\.(?=.*\.)/g, "_")), data);
+        else hostFs.writeFile(file.name, data);
+      }
+      openPanel();
+      assembleRunExecutable();
+      // The page now shows the display. The editor takes the room below it.
+      setPanelHeight(
+        document.documentElement.clientHeight - panel.getBoundingClientRect().top - PANEL_MARGIN / 2,
       );
     }
 
@@ -1163,11 +1203,10 @@
       }
     }
 
-    button.addEventListener("click", function () {
-      const active = panel.hidden;
-      window.A8EUI.setToggle(button, active);
-      panel.hidden = !active;
-      if (active) {
+    function openPanel() {
+      if (panel.hidden) {
+        window.A8EUI.setToggle(button, true);
+        panel.hidden = false;
         refreshSourceList();
         /* Auto-load the first ASM file, or clear editor if none exist */
         if (!editor.value && sourceSelect.value) {
@@ -1178,8 +1217,17 @@
         setPanelHeight(Infinity);
         queueHighlightRefresh();
         queueBreakpointGutterRefresh();
-        focusEditorNoScroll();
-        panel.scrollIntoView({ block: "nearest" });
+      }
+      focusEditorNoScroll();
+      panel.scrollIntoView({ block: "nearest" });
+    }
+
+    button.addEventListener("click", function () {
+      if (panel.hidden) {
+        openPanel();
+      } else {
+        window.A8EUI.setToggle(button, false);
+        panel.hidden = true;
       }
     });
 
@@ -1288,6 +1336,7 @@
     panel.hidden = true;
     window.A8EUI.setToggle(button, false);
     clearErrorList();
+    return { runDroppedSources: runDroppedSources };
   }
 
   window.A8EAssemblerUI = {

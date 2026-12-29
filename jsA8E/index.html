@@ -48,6 +48,7 @@
               <div><dt>Ctrl+S</dt><dd>Save source</dd></div>
               <div><dt>Ctrl+Shift+B</dt><dd>Assemble</dd></div>
               <div><dt>Ctrl+Enter</dt><dd>Run</dd></div>
+              <div><dt>Drop .asm file</dt><dd>Open and run</dd></div>
             </dl>
 
             <h2>Icons</h2>
@@ -142,78 +143,68 @@
         <div class="screenViewport">
           <canvas id="screen" width="336" height="240" role="application" aria-label="Atari 800 XL display. Keyboard input goes to the emulator while it has focus."></canvas>
         </div>
-        <section id="joystickPanel" class="joystickPanel case" hidden aria-label="On-screen joystick controls">
+        <section id="joystickPanel" class="joystickPanel" hidden aria-label="On-screen joystick controls">
           <div class="cx40" id="joystickArea">
-            <svg class="cx40-art" viewBox="0 0 320 356" aria-hidden="true">
+            <svg class="cx40-art" viewBox="0 0 320 320" aria-hidden="true">
               <defs>
-                <linearGradient id="cxBase" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stop-color="#3a3634" />
-                  <stop offset="0.12" stop-color="#262322" />
-                  <stop offset="1" stop-color="#171514" />
+                <linearGradient id="cxCase" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#47423f" />
+                  <stop offset="1" stop-color="#2a2624" />
                 </linearGradient>
-                <radialGradient id="cxRib" cx="0.4" cy="0.3" r="0.75">
-                  <stop offset="0" stop-color="#4a4542" />
-                  <stop offset="0.6" stop-color="#211e1d" />
-                  <stop offset="1" stop-color="#0d0c0b" />
-                </radialGradient>
-                <linearGradient id="cxShaft">
-                  <stop offset="0" stop-color="#0d0c0b" />
-                  <stop offset="0.35" stop-color="#4d4845" />
-                  <stop offset="0.65" stop-color="#282423" />
-                  <stop offset="1" stop-color="#0d0c0b" />
+                <linearGradient id="cxRib" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#7a736f" />
+                  <stop offset="0.4" stop-color="#2b2726" />
+                  <stop offset="0.7" stop-color="#211d1c" />
+                  <stop offset="1" stop-color="#4b4643" />
                 </linearGradient>
-                <linearGradient id="cxGrip" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stop-color="#66605c" />
-                  <stop offset="1" stop-color="#2c2826" />
-                </linearGradient>
-                <linearGradient id="cxDish" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0" stop-color="#1f1c1b" />
-                  <stop offset="1" stop-color="#4a4542" />
+                <linearGradient id="cxCap" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stop-color="#5d5753" />
+                  <stop offset="1" stop-color="#2b2725" />
                 </linearGradient>
                 <radialGradient id="cxShade">
-                  <stop offset="0" stop-color="#000" stop-opacity="0.7" />
+                  <stop offset="0.3" stop-color="#000" stop-opacity="0.65" />
                   <stop offset="1" stop-color="#000" stop-opacity="0" />
                 </radialGradient>
+                <pattern id="cxGrain" width="40" height="40" patternUnits="userSpaceOnUse">
+                  <path class="cx40-grain" d="M15 24h0M25 9h0M13 3h0M6 9h0M16 33h0M14 26h0M2 30h0M32 30h0M25 32h0M37 13h0M26 6h0M32 15h0M2 18h0M34 27h0M31 25h0M8 17h0M7 5h0M25 25h0M7 4h0M22 16h0M6 32h0M34 14h0M38 10h0M39 5h0M35 3h0M32 13h0M10 38h0M30 38h0M29 19h0M36 23h0M28 9h0M11 39h0M7 35h0M21 23h0M32 33h0M13 20h0M10 23h0M34 19h0M33 5h0M33 35h0M15 23h0M16 1h0M19 22h0M15 18h0M3 28h0M17 25h0" />
+                </pattern>
+                <path id="cxMark" d="M4-7.5L10-4L16-2.8L14.2 3.6L3 2.7zM-4-7.5L-10-4L-16-2.8L-14.2 3.6L-3 2.7z" />
               </defs>
 
-              <!-- Port on the case, plug and cable -->
-              <text class="cx40-panel-label" x="18" y="26">JOYSTICK 1</text>
-              <rect class="cx40-bed" x="10" y="40" width="300" height="306" rx="14" />
-              <path class="cx40-port" d="M194 8h74l-6 22h-62z" />
-              <rect class="cx40-plug" x="207" y="11" width="48" height="26" rx="5" />
-              <path class="cx40-plug-grip" d="M217 16v16M224 16v16M231 16v16M238 16v16M245 16v16" />
-              <path class="cx40-cable" d="M231 35c0 16-13 12-13 32" />
-              <path class="cx40-cable-shine" d="M229.5 37c0 14-13 12-13 30" />
+              <!-- Case, seen from above -->
+              <rect class="cx40-side" x="18" y="14" width="284" height="284" rx="30" />
+              <rect class="cx40-top" x="23" y="19" width="274" height="274" rx="25" fill="url(#cxCase)" />
+              <rect x="23" y="19" width="274" height="274" rx="25" fill="url(#cxGrain)" />
 
-              <!-- Base -->
-              <rect class="cx40-base-side" x="26" y="70" width="268" height="268" rx="26" />
-              <rect class="cx40-base" x="26" y="62" width="268" height="268" rx="26" fill="url(#cxBase)" />
-              <circle class="cx40-ring" cx="160" cy="208" r="100" />
-              <text class="cx40-top-label" x="160" y="97">TOP</text>
-              <path class="cx40-tick" id="glowUp" d="M160 114l9 13h-18z" />
-              <path class="cx40-tick" id="glowDown" d="M160 302l9-13h-18z" />
-              <path class="cx40-tick" id="glowLeft" d="M66 208l13-9v18z" />
-              <path class="cx40-tick" id="glowRight" d="M254 208l-13-9v18z" />
+              <g transform="translate(160 164)">
+                <!-- Ring and rubber boot. --d is how far a layer follows the stick. -->
+                <path class="cx40-surround" d="M-27.1 -105.6A24 24 0 0 1 -54.9 -118.8A38 38 0 1 0 -110 -71A24 24 0 0 1 -100.7 -41.6A109 109 0 1 0 -27.1 -105.6z" />
+                <circle class="cx40-well" r="90" />
+                <circle class="cx40-dashes" r="99.5" pathLength="360" />
+                <use class="cx40-mark" id="glowUp" href="#cxMark" transform="translate(0 -99.5)" />
+                <use class="cx40-mark" id="glowRight" href="#cxMark" transform="translate(99.5 0) rotate(90)" />
+                <use class="cx40-mark" id="glowDown" href="#cxMark" transform="translate(0 99.5) rotate(180)" />
+                <use class="cx40-mark" id="glowLeft" href="#cxMark" transform="translate(-99.5 0) rotate(270)" />
+                <circle class="cx40-rib cx40-tilt" style="--d: 0;" r="80" />
+                <circle class="cx40-rib cx40-tilt" style="--d: 0.02;" r="69" />
+                <circle class="cx40-rib cx40-tilt" style="--d: 0.04;" r="59" />
+                <circle class="cx40-rib cx40-tilt" style="--d: 0.07;" r="49.5" />
+                <circle class="cx40-tilt" style="--d: 0.7;" cx="12" cy="14" r="52" fill="url(#cxShade)" />
+                <circle class="cx40-rib cx40-tilt" style="--d: 0.1;" r="42" />
 
-              <!-- Rubber boot, shaft and grip. --d is how far each layer follows the tilt. -->
-              <circle class="cx40-rib cx40-tilt" style="--d: 0;" cx="160" cy="208" r="76" />
-              <circle class="cx40-rib cx40-tilt" style="--d: 0.08;" cx="160" cy="206" r="66" />
-              <circle class="cx40-rib cx40-tilt" style="--d: 0.16;" cx="160" cy="204" r="57" />
-              <circle class="cx40-rib cx40-tilt" style="--d: 0.25;" cx="160" cy="201" r="48" />
-              <circle class="cx40-rib cx40-tilt" style="--d: 0.34;" cx="160" cy="198" r="40" />
-              <circle class="cx40-rib cx40-tilt" style="--d: 0.44;" cx="160" cy="195" r="32" />
-              <circle class="cx40-tilt" style="--d: 0.9;" cx="166" cy="196" r="46" fill="url(#cxShade)" />
-              <circle class="cx40-shaft cx40-tilt" style="--d: 0.5;" cx="160" cy="194" r="20" />
-              <circle class="cx40-shaft cx40-tilt" style="--d: 0.56;" cx="160" cy="192" r="19.7" />
-              <circle class="cx40-shaft cx40-tilt" style="--d: 0.63;" cx="160" cy="190" r="19.3" />
-              <circle class="cx40-shaft cx40-tilt" style="--d: 0.69;" cx="160" cy="188" r="19" />
-              <circle class="cx40-shaft cx40-tilt" style="--d: 0.75;" cx="160" cy="186" r="18.7" />
-              <circle class="cx40-shaft cx40-tilt" style="--d: 0.82;" cx="160" cy="184" r="18.3" />
-              <circle class="cx40-shaft cx40-tilt" style="--d: 0.88;" cx="160" cy="182" r="18" />
-              <g class="cx40-tilt" id="joystickStick" style="--d: 1;">
-                <path class="cx40-grip-side" transform="translate(160 183)" d="M30.1 -8.5Q35 0 30.1 8.5L22.4 21.8Q17.5 30.3 7.7 30.3L-7.7 30.3Q-17.5 30.3 -22.4 21.8L-30.1 8.5Q-35 0 -30.1 -8.5L-22.4 -21.8Q-17.5 -30.3 -7.7 -30.3L7.7 -30.3Q17.5 -30.3 22.4 -21.8z" />
-                <path class="cx40-grip" transform="translate(160 176)" d="M30.1 -8.5Q35 0 30.1 8.5L22.4 21.8Q17.5 30.3 7.7 30.3L-7.7 30.3Q-17.5 30.3 -22.4 21.8L-30.1 8.5Q-35 0 -30.1 -8.5L-22.4 -21.8Q-17.5 -30.3 -7.7 -30.3L7.7 -30.3Q17.5 -30.3 22.4 -21.8z" />
-                <path class="cx40-grip-dish" transform="translate(160 176)" d="M19.6 -6Q23 0 19.6 6L15 13.9Q11.5 19.9 4.6 19.9L-4.6 19.9Q-11.5 19.9 -14.9 13.9L-19.5 6Q-23 0 -19.6 -6L-15 -13.9Q-11.5 -19.9 -4.6 -19.9L4.6 -19.9Q11.5 -19.9 15 -13.9z" />
+                <!-- Hexagonal stick. The sides hinge on the boot and follow the cap. -->
+                <g class="cx40-tilt" id="joystickStick" style="--d: 0.1;">
+                  <g transform="translate(27 15.6)"><path class="cx40-face" style="--b: -0.15; --c: -0.0866;" fill="#1c1817" d="M9 -15.6L-9 15.6L-12 10.4L3 -15.6z" /></g>
+                  <g transform="translate(0 31.2)"><path class="cx40-face" style="--b: 0; --c: -0.1732;" fill="#26211f" d="M18 0L-18 0L-15 -5.2L15 -5.2z" /></g>
+                  <g transform="translate(27 -15.6)"><path class="cx40-face" style="--b: -0.15; --c: 0.0866;" fill="#332e2b" d="M-9 -15.6L9 15.6L3 15.6L-12 -10.4z" /></g>
+                  <g transform="translate(-27 15.6)"><path class="cx40-face" style="--b: 0.15; --c: -0.0866;" fill="#47413e" d="M9 15.6L-9 -15.6L-3 -15.6L12 10.4z" /></g>
+                  <g transform="translate(0 -31.2)"><path class="cx40-face" style="--b: 0; --c: 0.1732;" fill="#58514d" d="M-18 0L18 0L15 5.2L-15 5.2z" /></g>
+                  <g transform="translate(-27 -15.6)"><path class="cx40-face" style="--b: 0.15; --c: 0.0866;" fill="#6d6560" d="M-9 15.6L9 -15.6L12 -10.4L-3 15.6z" /></g>
+                  <g class="cx40-tilt" style="--d: 0.9;">
+                    <path class="cx40-cap" d="M30 0L15 26L-15 26L-30 0L-15 -26L15 -26z" />
+                    <circle class="cx40-cap-mark" r="7" />
+                  </g>
+                </g>
               </g>
             </svg>
             <div class="cx40-fire-housing">
@@ -223,8 +214,45 @@
         </section>
       </section>
 
+      <section id="assemblerPanel" class="panel assemblerPanel" hidden aria-label="6502 assembler editor">
+        <div class="panel-title">
+          <svg class="icon" aria-hidden="true"><use href="icons.svg#code"></use></svg>
+          <h2>Assembler Editor</h2>
+          <span class="panel-meta">HostFS (H:)</span>
+        </div>
+        <div class="panel-toolbar">
+          <div class="btn-group" role="group" aria-label="File">
+            <span class="panel-label">File</span>
+            <select id="asmSourceSelect" class="asm-source-select" aria-label="HostFS source file list"></select>
+            <button type="button" class="btn asm-load-btn" title="Load selected source from HostFS"><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg> Load</button>
+            <input id="asmSourceName" class="asm-source-name" type="text" value="PROGRAM.ASM" maxlength="32" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Source file name" />
+            <button type="button" class="btn asm-save-btn" title="Save source to HostFS (Ctrl+S)"><svg class="icon" aria-hidden="true"><use href="icons.svg#disk"></use></svg> Save</button>
+          </div>
+          <div class="btn-group" role="group" aria-label="Build">
+            <span class="panel-label">Build</span>
+            <button type="button" class="btn asm-build-btn" title="Assemble and write .XEX to HostFS (Ctrl+Shift+B)"><svg class="icon" aria-hidden="true"><use href="icons.svg#build"></use></svg> Assemble</button>
+            <button type="button" class="btn asm-run-btn" title="Save, assemble, load into D1: and start (Ctrl+Enter)"><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg> Run</button>
+            <button type="button" class="btn asm-step-btn" title="Execute the next instruction and pause again" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#step"></use></svg> Step</button>
+            <button type="button" class="btn asm-step-over-btn" title="Execute subroutine calls without entering them" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#step-over"></use></svg> Step Over</button>
+            <button type="button" class="btn asm-continue-btn" title="Continue execution until the next breakpoint" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg> <span class="asm-continue-text">Continue</span></button>
+          </div>
+        </div>
+        <div class="asm-editor-wrap">
+          <div class="asm-breakpoints" role="group" aria-label="Assembler breakpoint lines"></div>
+          <pre class="asm-highlight" aria-hidden="true"></pre>
+          <textarea class="asm-editor" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Assembler source code"></textarea>
+        </div>
+        <div class="asm-errors" role="alert" hidden>
+          <ul class="asm-error-list" aria-label="Assembler errors"></ul>
+        </div>
+        <div class="panel-status">
+          <span class="asm-status">Ready.</span>
+        </div>
+        <div class="asm-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Editor height" tabindex="0" title="Drag to resize the editor"></div>
+      </section>
+
       <section id="keyboardPanel" class="keyboardPanel" aria-label="On-screen Atari 800 XL keyboard">
-        <div id="atariKeyboard" class="atariKeyboard case" role="group" aria-label="Atari 800 XL keyboard keys">
+        <div id="atariKeyboard" class="atariKeyboard" role="group" aria-label="Atari 800 XL keyboard keys">
           <div class="case-top" aria-hidden="true">
             <span class="case-badge"><strong>ATARI</strong> 800XL</span>
             <span class="case-door"></span>
@@ -357,43 +385,6 @@
           <span class="hostfs-run-status" role="status" hidden></span>
           <span class="hostfs-stat-total"></span>
         </div>
-      </section>
-
-      <section id="assemblerPanel" class="panel assemblerPanel" hidden aria-label="6502 assembler editor">
-        <div class="panel-title">
-          <svg class="icon" aria-hidden="true"><use href="icons.svg#code"></use></svg>
-          <h2>Assembler Editor</h2>
-          <span class="panel-meta">HostFS (H:)</span>
-        </div>
-        <div class="panel-toolbar">
-          <div class="btn-group" role="group" aria-label="File">
-            <span class="panel-label">File</span>
-            <select id="asmSourceSelect" class="asm-source-select" aria-label="HostFS source file list"></select>
-            <button type="button" class="btn asm-load-btn" title="Load selected source from HostFS"><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg> Load</button>
-            <input id="asmSourceName" class="asm-source-name" type="text" value="PROGRAM.ASM" maxlength="32" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Source file name" />
-            <button type="button" class="btn asm-save-btn" title="Save source to HostFS (Ctrl+S)"><svg class="icon" aria-hidden="true"><use href="icons.svg#disk"></use></svg> Save</button>
-          </div>
-          <div class="btn-group" role="group" aria-label="Build">
-            <span class="panel-label">Build</span>
-            <button type="button" class="btn asm-build-btn" title="Assemble and write .XEX to HostFS (Ctrl+Shift+B)"><svg class="icon" aria-hidden="true"><use href="icons.svg#build"></use></svg> Assemble</button>
-            <button type="button" class="btn asm-run-btn" title="Save, assemble, load into D1: and start (Ctrl+Enter)"><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg> Run</button>
-            <button type="button" class="btn asm-step-btn" title="Execute the next instruction and pause again" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#step"></use></svg> Step</button>
-            <button type="button" class="btn asm-step-over-btn" title="Execute subroutine calls without entering them" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#step-over"></use></svg> Step Over</button>
-            <button type="button" class="btn asm-continue-btn" title="Continue execution until the next breakpoint" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg> <span class="asm-continue-text">Continue</span></button>
-          </div>
-        </div>
-        <div class="asm-editor-wrap">
-          <div class="asm-breakpoints" role="group" aria-label="Assembler breakpoint lines"></div>
-          <pre class="asm-highlight" aria-hidden="true"></pre>
-          <textarea class="asm-editor" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Assembler source code"></textarea>
-        </div>
-        <div class="asm-errors" role="alert" hidden>
-          <ul class="asm-error-list" aria-label="Assembler errors"></ul>
-        </div>
-        <div class="panel-status">
-          <span class="asm-status">Ready.</span>
-        </div>
-        <div class="asm-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Editor height" tabindex="0" title="Drag to resize the editor"></div>
       </section>
 
       <section id="snapshotPanel" class="panel snapshotPanel" hidden aria-label="Emulator snapshot controls">

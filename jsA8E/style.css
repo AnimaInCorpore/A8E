@@ -23,11 +23,14 @@
   --err: #ff9384;
 
   /* Atari 800 XL plastics */
-  --case: linear-gradient(180deg, #e8dcd0 0%, #ddd0c3 60%, #d0c2b4 100%);
+  --case: linear-gradient(180deg, #e6d9cd 0%, #dfd1c4 60%, #d3c5b7 100%);
+  --metal: linear-gradient(180deg, #98989a 0%, #828284 100%);
+  /* Neutral gray noise, blended over a colour: textured plastic, brushed metal */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n' x='0' y='0' width='1' height='1' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' num0.25ctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0.5 0 0 0 0.25 0.5 0 0 0 0.25 0.5 0 0 0 0.25 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+  --brushed: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='90'%3E%3Cfilter id='n' x='0' y='0' width='1' height='1' color-interpolation-filters='sRGB'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.006 1.1' num0.3ctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0.4 0 0 0 0.3 0.4 0 0 0 0.3 0.4 0 0 0 0.3 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='300' height='90' filter='url(%23n)'/%3E%3C/svg%3E");
   --case-edge: #a4968a;
   --case-ink: #33261f;
   --case-ink-soft: #5a493c;
-  --bed: #1a120f;
   --cap-ink: #f6efe1;
 
   /* Controls: every button, select and text field uses these */
@@ -38,7 +41,7 @@
   --radius: 12px;
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-legend: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif;
+  --font-legend: Bahnschrift, "Helvetica Neue", Roboto, Helvetica, Arial, "Liberation Sans", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
@@ -518,7 +521,8 @@ input[type="checkbox"] {
   border-radius: 4% / 5%;
 }
 
-.screenViewport.drag-over {
+.screenViewport.drag-over,
+.assemblerPanel.drag-over {
   outline: 3px dashed var(--accent);
   outline-offset: -3px;
 }
@@ -577,14 +581,8 @@ canvas.crtEnabled {
   opacity: 0;
 }
 
-/* ---- Cream case shared by keyboard and joystick ---- */
-
-.case {
-  background: var(--case);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.7),
-    0 3px 0 var(--case-edge),
-    0 14px 30px rgba(0, 0, 0, 0.5);
+.atariKeyboard,
+.joystickPanel {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -592,11 +590,13 @@ canvas.crtEnabled {
 }
 
 /* ---- On-screen keyboard ----
-   Proportions and colours follow photographs of a real 800 XL: a cream top
-   with cooling slots, badge and cartridge door, and a dark deck around the key
-   wells. --u is one key unit, all sizes derive from it. The deck is 18.6 units
-   wide: 15.25 for the rows, 2.05 for the console keys, the rest is margin. The
-   unit is limited by the window height so the display keeps enough room. */
+   Proportions and colours follow a photograph of a real 800 XL from above: a
+   textured cream top with bevelled corners, cooling slots, badge and cartridge
+   door, and a dark deck around the key well. Only the top is lower than the
+   original. --u is one key unit, all sizes derive from it. The deck is 19.1
+   units wide: 0.9 margin, 15.25 for the rows, 0.75 margin, 2.2 for the console
+   keys. The unit is limited by the window height so the display keeps enough
+   room. */
 
 .keyboardPanel {
   width: 100%;
@@ -604,93 +604,151 @@ canvas.crtEnabled {
 }
 
 .atariKeyboard {
-  --u: min(calc((100vw - 50px) / 18.6), max(32px, min(56px, 5vh)));
+  --u: min(calc((100vw - 50px) / 19.1), max(32px, min(56px, 4.7vh)));
   --key-h: var(--u);
-  --deck-top: calc(var(--u) * 0.5);
-  --deck-bottom: calc(var(--u) * 0.85);
-  --word-squeeze: 0.88;
-  width: min(100%, calc(var(--u) * 18.6));
+  --deck-top: calc(var(--u) * 0.55);
+  --deck-bottom: calc(var(--u) * 1.05);
+  --word-squeeze: 0.94;
+  width: min(100%, calc(var(--u) * 19.1));
   margin: 0 auto;
-  border-radius: calc(var(--u) * 0.14);
+  border-radius: calc(var(--u) * 0.25) calc(var(--u) * 0.25) calc(var(--u) * 0.12) calc(var(--u) * 0.12);
+  box-shadow:
+    0 3px 0 var(--case-edge),
+    0 14px 30px rgba(0, 0, 0, 0.5);
   font-family: var(--font-legend);
 }
 
 .case-top {
+  --bevel: calc(var(--u) * 0.22);
   position: relative;
-  display: flex;
-  align-items: flex-end;
-  height: calc(var(--u) * 1.05);
-  padding: 0 calc(var(--u) * 1.05) calc(var(--u) * 0.2);
-}
-
-/* Cooling slots along the edge */
-.case-top::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: calc(var(--u) * 0.7);
-  left: calc(var(--u) * 0.7);
-  height: calc(var(--u) * 0.17);
-  background: repeating-linear-gradient(
-    90deg,
-    #54493f 0,
-    #54493f calc(var(--u) * 0.16),
-    transparent calc(var(--u) * 0.16),
-    transparent calc(var(--u) * 0.37)
+  height: calc(var(--u) * 1.65);
+  background: var(--grain), var(--case);
+  background-blend-mode: overlay;
+  clip-path: polygon(
+    0 var(--bevel),
+    var(--bevel) 0,
+    calc(100% - var(--bevel)) 0,
+    100% var(--bevel),
+    100% 100%,
+    0 100%
   );
 }
 
+/* Cooling slots along the rear edge and down both sides. Each slot shows its
+   lit cheek first, then the dark inside. */
+.case-top::before,
+.case-top::after {
+  content: "";
+  position: absolute;
+}
+
+.case-top::before {
+  top: 0;
+  right: calc(var(--u) * 0.9);
+  left: calc(var(--u) * 0.8);
+  height: calc(var(--u) * 0.2);
+  background: repeating-linear-gradient(
+    90deg,
+    #b3a597 0,
+    #a49586 calc(var(--u) * 0.07),
+    #33261c calc(var(--u) * 0.07),
+    #4a392c calc(var(--u) * 0.17),
+    transparent calc(var(--u) * 0.17),
+    transparent calc(var(--u) * 0.35)
+  );
+}
+
+.case-top::after {
+  --slots: repeating-linear-gradient(
+    180deg,
+    #b3a597 0,
+    #a49586 calc(var(--u) * 0.07),
+    #33261c calc(var(--u) * 0.07),
+    #4a392c calc(var(--u) * 0.17),
+    transparent calc(var(--u) * 0.17),
+    transparent calc(var(--u) * 0.4)
+  );
+  inset: calc(var(--u) * 0.5) 0 0;
+  background:
+    var(--slots) left / calc(var(--u) * 0.2) 100% no-repeat,
+    var(--slots) right / calc(var(--u) * 0.2) 100% no-repeat;
+}
+
+/* Aluminium parts, let into the case */
 .case-badge,
 .case-door {
-  background: linear-gradient(180deg, #b9b9b7 0%, #969694 100%);
+  position: absolute;
+  bottom: calc(var(--u) * 0.36);
+  background: var(--brushed), var(--metal);
+  background-blend-mode: overlay;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    0 0 0 1px rgba(60, 50, 42, 0.6);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.35),
+    0 -1px 0 1px rgba(92, 78, 66, 0.75),
+    0 1px 0 1px rgba(255, 250, 242, 0.75);
 }
 
 .case-badge {
-  padding: 0 0.5em;
-  color: #2a2420;
-  font-size: max(11px, calc(var(--u) * 0.32));
-  letter-spacing: -0.02em;
-  line-height: 1.35;
+  left: calc(var(--u) * 1.15);
+  padding: 0 0.45em;
+  color: #211c19;
+  font-size: max(11px, calc(var(--u) * 0.38));
+  font-weight: 300;
+  line-height: 1.24;
+}
+
+.case-badge strong {
+  font-weight: 700;
 }
 
 .case-door {
-  position: absolute;
-  bottom: calc(var(--u) * 0.2);
   left: 40%;
   width: 20%;
-  height: calc(var(--u) * 0.5);
-  background: linear-gradient(180deg, #a5a5a3 0%, #8a8a88 55%, #5c5b59 55%, #5c5b59 60%, #9b9b99 60%);
+  height: calc(var(--u) * 0.82);
+}
+
+/* The gap between the two flaps */
+.case-door::before {
+  content: "";
+  position: absolute;
+  top: 54%;
+  right: 0;
+  left: 0;
+  height: max(1px, calc(var(--u) * 0.035));
+  background: #3f3e3e;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 
 .deck {
   display: flex;
   justify-content: space-between;
-  background: linear-gradient(180deg, #453b33 0%, #3a312a 12%, #362d27 100%);
-  border-radius: 0 0 calc(var(--u) * 0.14) calc(var(--u) * 0.14);
-  box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.6);
+  background: var(--grain), linear-gradient(180deg, #3a312b 0%, #40372f 12%, #3a312b 60%, #423932 100%);
+  background-blend-mode: overlay;
+  border-radius: 0 0 calc(var(--u) * 0.12) calc(var(--u) * 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(0, 0, 0, 0.6),
+    inset calc(var(--u) * 0.1) 0 calc(var(--u) * 0.05) #17110d,
+    inset 0 -1px 0 rgba(255, 240, 224, 0.2);
 }
 
 .main {
   width: calc(var(--u) * 15.25);
-  margin: var(--deck-top) 0 var(--deck-bottom) calc(var(--u) * 0.55);
+  margin: var(--deck-top) 0 var(--deck-bottom) calc(var(--u) * 0.9);
 }
 
-/* The rows and the space bar sit in black wells. */
+/* The rows and the space bar sit in one black well. */
 .row {
   display: flex;
 }
 
 .row:not(:last-child),
-.key-space {
-  background: #0c0907;
-  box-shadow: 0 0 0 calc(var(--u) * 0.05) #0c0907;
+.row .key-space {
+  background: #0b0806;
+  box-shadow: 0 0 0 calc(var(--u) * 0.07) #0b0806;
 }
 
-/* A key is a full-size, gapless touch target. The cap is drawn inside it: the
-   mitred borders are the sloping sides, the background is the top. */
+/* A key is a full-size, gapless touch target. The cap is drawn inside it:
+   ::before with its mitred borders is the sloping skirt, ::after the dished
+   top with its bright worn edges. */
 .key,
 .spacer {
   flex: var(--w, 1) 1 0;
@@ -717,26 +775,46 @@ canvas.crtEnabled {
   height: var(--key-h);
 }
 
-.key::before {
+.key::before,
+.key::after {
   content: "";
   position: absolute;
-  inset: calc(var(--u) * 0.02);
-  background: linear-gradient(100deg, #332a24 0%, #3f352e 60%, #483d35 100%) padding-box;
+}
+
+.key::before {
+  inset: calc(var(--u) * 0.02) calc(var(--u) * 0.03);
+  background: #1a130f padding-box;
   border: solid;
-  border-width: calc(var(--u) * 0.05) calc(var(--u) * 0.12) calc(var(--u) * 0.24);
-  border-color: #4a3f37 #1c1612 #211a16 #27201b;
-  border-radius: calc(var(--u) * 0.08);
+  border-width: calc(var(--u) * 0.03) calc(var(--u) * 0.09) calc(var(--u) * 0.25);
+  border-color: #3b3029 #15100c #241b15 #2a211b;
+  border-radius: calc(var(--u) * 0.07);
 }
 
-.key-space::before {
-  background: linear-gradient(180deg, #4b4038 0%, #3a312a 45%, #332a24 100%) padding-box;
+.key::after {
+  inset: calc(var(--u) * 0.05) calc(var(--u) * 0.115) calc(var(--u) * 0.25);
+  background:
+    var(--grain),
+    linear-gradient(100deg, #453b34 0%, #372e28 45%, #40372f 75%, #51473f 100%);
+  background-blend-mode: overlay;
+  border-radius: calc(var(--u) * 0.07);
+  box-shadow:
+    inset 1px 0 0 rgba(255, 238, 220, 0.2),
+    inset 0 -1px 0 rgba(255, 238, 220, 0.3),
+    inset 0 1px 0 rgba(255, 238, 220, 0.1);
 }
 
-/* Legends: thin white print on the top of the cap */
+.key-space::after {
+  background:
+    var(--grain),
+    linear-gradient(180deg, #4b4139 0%, #3a312a 50%, #40362f 100%);
+  background-blend-mode: overlay;
+}
+
+/* Legends: white print on the top of the cap */
 .leg {
   position: absolute;
   z-index: 1;
-  inset: calc(var(--u) * 0.07) 0 calc(var(--u) * 0.26);
+  inset: calc(var(--u) * 0.05) 0 calc(var(--u) * 0.25);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -821,21 +899,24 @@ canvas.crtEnabled {
   grid-column: 1 / 3;
 }
 
-/* Console keys: a column of aluminium keys next to a glossy name strip */
+/* Console keys: a column of brushed aluminium next to a smoked name strip with
+   golden edges */
 .side-keys {
   display: flex;
   flex-direction: column;
-  width: calc(var(--u) * 2.1);
+  width: calc(var(--u) * 2.2);
   background: linear-gradient(
     90deg,
-    #100c0a calc(var(--u) * 1.02),
-    #3b3229 calc(var(--u) * 1.06),
-    #231c17 calc(var(--u) * 1.2),
-    #1d1713 calc(var(--u) * 1.85),
-    #4d4334 calc(var(--u) * 1.95),
-    #1a1411 calc(var(--u) * 2.02)
+    #0d0a08 calc(var(--u) * 1.02),
+    #6a5d3b calc(var(--u) * 1.05),
+    #211b14 calc(var(--u) * 1.11),
+    #342d24 calc(var(--u) * 1.5),
+    #251f18 calc(var(--u) * 1.9),
+    #7a6b45 calc(var(--u) * 1.96),
+    #2c241a calc(var(--u) * 2),
+    #0f0b09 calc(var(--u) * 2.08)
   );
-  border-radius: 0 0 calc(var(--u) * 0.14) 0;
+  border-radius: 0 0 calc(var(--u) * 0.12) 0;
 }
 
 .side-key {
@@ -843,39 +924,33 @@ canvas.crtEnabled {
   align-items: center;
   width: 100%;
   height: var(--key-h);
-  color: #d9cfb4;
-  font-size: max(7.5px, calc(var(--u) * 0.2));
+  color: #e6dfc9;
+  font-size: max(8px, calc(var(--u) * 0.21));
 }
 
 .side-name {
   flex: 1;
-  padding-right: calc(var(--u) * 0.1);
+  padding: 0 calc(var(--u) * 0.2) 0 calc(var(--u) * 0.06);
   text-align: center;
-  transform: scaleX(0.9);
+  transform: scaleX(0.88);
 }
 
 .side-cap,
 .side-blank {
   flex: none;
-  width: calc(var(--u) * 0.98);
-  height: calc(100% - var(--u) * 0.05);
+  width: calc(var(--u) * 0.97);
+  height: calc(100% - var(--u) * 0.06);
   margin-left: calc(var(--u) * 0.02);
-  background:
-    repeating-linear-gradient(
-      0deg,
-      rgba(255, 255, 255, 0.07) 0,
-      rgba(255, 255, 255, 0.07) 1px,
-      transparent 1px,
-      transparent 3px
-    ),
-    linear-gradient(180deg, #a9a9a7 0%, #8b8b89 100%);
+  background: var(--brushed), var(--metal);
+  background-blend-mode: overlay;
   border: 1px solid;
-  border-color: #dadad8 #b0b0ae #6f6f6d #c4c4c2;
+  border-color: #c4c4c5 #5d5d5e #b9b9ba #dededf;
+  border-radius: 1px;
 }
 
 .side-blank {
-  height: calc(var(--deck-top) - var(--u) * 0.05);
-  margin-bottom: calc(var(--u) * 0.05);
+  height: calc(var(--deck-top) - var(--u) * 0.06);
+  margin-bottom: calc(var(--u) * 0.06);
 }
 
 .side-power {
@@ -905,6 +980,9 @@ canvas.crtEnabled {
 .key.pressed::before,
 .key:active::before,
 .key.active::before,
+.key.pressed::after,
+.key:active::after,
+.key.active::after,
 .key.pressed .leg,
 .key:active .leg,
 .key.active .leg {
@@ -913,7 +991,10 @@ canvas.crtEnabled {
 
 .key.pressed::before,
 .key:active::before,
-.key.active::before {
+.key.active::before,
+.key.pressed::after,
+.key:active::after,
+.key.active::after {
   filter: brightness(0.75);
 }
 
@@ -933,6 +1014,7 @@ canvas.crtEnabled {
 
 @media (hover: hover) {
   .key:hover::before,
+  .key:hover::after,
   .side-key:hover .side-cap {
     filter: brightness(1.15);
   }
@@ -959,22 +1041,6 @@ canvas.crtEnabled {
     width: 100%;
   }
 
-  .case-top {
-    height: 34px;
-    padding: 0 12px 6px;
-  }
-
-  .case-top::before {
-    right: 12px;
-    left: 12px;
-    height: 5px;
-  }
-
-  .case-door {
-    bottom: 6px;
-    height: 16px;
-  }
-
   .deck {
     flex-direction: column;
     padding: 7px 0 0;
@@ -991,7 +1057,7 @@ canvas.crtEnabled {
     width: auto;
     margin-top: 9px;
     padding: 3px;
-    background: linear-gradient(180deg, #100c0a 28px, #3b3229 29px, #1d1713 34px);
+    background: linear-gradient(180deg, #0d0a08 28px, #6a5d3b 29px, #251f18 31px, #342d24);
     border-radius: 0 0 calc(var(--u) * 0.14) calc(var(--u) * 0.14);
   }
 
@@ -1028,14 +1094,13 @@ canvas.crtEnabled {
 }
 
 /* ---- On-screen joystick ----
-   The art is one inline SVG. ui.js sets --tilt-x/--tilt-y on #joystickArea in
-   SVG units and every layer follows by its own depth (--d). */
+   The art is one inline SVG of an Atari CX40. ui.js sets --tilt-x/--tilt-y on
+   #joystickArea, the way of the cap in SVG units. Every layer follows by its
+   own share (--d); the faces of the stick stretch between boot and cap. */
 
 .joystickPanel {
   flex: none;
   width: min(300px, 100%);
-  overflow: hidden;
-  border-radius: 16px;
 }
 
 @media (orientation: landscape) and (max-height: 560px) {
@@ -1060,69 +1125,44 @@ canvas.crtEnabled {
   height: auto;
 }
 
-.cx40-panel-label {
-  fill: var(--case-ink);
-  font: 700 12px var(--font-legend);
-  letter-spacing: 0.5px;
+.cx40-side {
+  fill: #1c1917;
 }
 
-.cx40-bed {
-  fill: var(--bed);
-  stroke: rgba(255, 255, 255, 0.5);
+.cx40-top {
+  stroke: #5f5955;
 }
 
-.cx40-port {
-  fill: #2a2320;
+.cx40-grain {
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1.1;
+  stroke-linecap: round;
 }
 
-.cx40-plug {
-  fill: #171412;
-  stroke: #45403c;
+.cx40-surround {
+  fill: #0f0d0d;
+  stroke: #57514d;
 }
 
-.cx40-plug-grip {
-  stroke: #45403c;
+.cx40-well {
+  fill: #171514;
+  stroke: #000;
   stroke-width: 2;
 }
 
-.cx40-cable {
-  fill: none;
-  stroke: #0b0908;
-  stroke-width: 11;
-}
-
-.cx40-cable-shine {
-  fill: none;
-  stroke: #4a433f;
-  stroke-width: 2;
-}
-
-.cx40-base-side {
-  fill: #0a0808;
-}
-
-.cx40-base {
-  stroke: #4b4541;
-}
-
-.cx40-ring {
+/* Seven dashes per quarter; the gaps at the axes hold the direction marks. */
+.cx40-dashes {
   fill: none;
   stroke: var(--orange);
-  stroke-width: 4;
+  stroke-width: 5.8;
+  stroke-dasharray: 0 12 6.4 3.53 6.4 3.53 6.4 3.53 6.4 3.53 6.4 3.53 6.4 3.53 6.4 12;
 }
 
-.cx40-top-label {
-  fill: var(--orange);
-  font: 700 14px var(--font-legend);
-  letter-spacing: 1px;
-  text-anchor: middle;
-}
-
-.cx40-tick {
+.cx40-mark {
   fill: var(--orange);
 }
 
-.cx40-tick.active {
+.cx40-mark.active {
   fill: #ffe0b0;
   stroke: #ffe0b0;
   stroke-width: 3;
@@ -1130,75 +1170,90 @@ canvas.crtEnabled {
 
 .cx40-tilt {
   transform: translate(
-    calc(var(--tilt-x, 0px) * var(--d)),
-    calc(var(--tilt-y, 0px) * var(--d))
+    calc(var(--tilt-x, 0) * var(--d) * 1px),
+    calc(var(--tilt-y, 0) * var(--d) * 1px)
   );
+}
+
+.cx40-face {
+  stroke: #0b0a09;
+  stroke-width: 0.6;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  transform: matrix(
+    calc(1 + var(--tilt-x, 0) * var(--b)),
+    calc(var(--tilt-y, 0) * var(--b)),
+    calc(var(--tilt-x, 0) * var(--c)),
+    calc(1 + var(--tilt-y, 0) * var(--c)),
+    0,
+    0
+  );
+}
+
+.cx40-tilt,
+.cx40-face {
   transition: transform 0.12s ease-out;
 }
 
-.cx40.grabbing .cx40-tilt {
+.cx40.grabbing .cx40-tilt,
+.cx40.grabbing .cx40-face {
   transition-duration: 0.04s;
 }
 
 .cx40-rib {
-  fill: url("#cxRib");
-  stroke: #0a0808;
+  fill: #0d0b0b;
+  stroke: url("#cxRib");
+  stroke-width: 4;
+}
+
+.cx40-cap {
+  fill: url("#cxCap");
+  stroke: #756f6b;
   stroke-width: 1.5;
+  stroke-linejoin: round;
 }
 
-.cx40-shaft {
-  fill: url("#cxShaft");
-}
-
-.cx40-grip-side {
-  fill: #0f0d0c;
-}
-
-.cx40-grip {
-  fill: url("#cxGrip");
-  stroke: #0f0d0c;
-}
-
-.cx40-grip-dish {
-  fill: url("#cxDish");
+.cx40-cap-mark {
+  fill: none;
+  stroke: #26221f;
 }
 
 /* The round housing is the touch target, larger than the button itself. */
 .cx40-fire-housing {
   position: absolute;
-  top: 14%;
-  left: 4%;
+  top: 4.7%;
+  left: 7.7%;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32%;
+  width: 28.8%;
   height: 28.8%;
   border-radius: 50%;
   cursor: pointer;
 }
 
+/* A flat red cap with a shallow dish in the middle */
 .cx40-fire-btn {
-  width: 48%;
-  height: 48%;
+  width: 59%;
+  height: 59%;
   padding: 0;
-  background: radial-gradient(circle at 35% 28%, #ff8d7c 0%, #e0301c 38%, #a81405 100%);
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.35), transparent 45%),
+    radial-gradient(circle closest-side, #dc2a16 0 46%, #ff6a52 50%, #ec3520 56% 84%, #b71d0c);
   border: 0;
   border-radius: 50%;
   box-shadow:
-    0 0 0 4px #0b0908,
-    0 0 0 5px #3a3431,
-    0 4px 0 1px #6e0c02;
+    0 0 0 1px #6b0f04,
+    0 3px 6px 2px #000;
   -webkit-appearance: none;
   appearance: none;
   cursor: pointer;
 }
 
 .cx40-fire-btn.active {
-  transform: translateY(3px);
-  background: radial-gradient(circle at 50% 60%, #d02813 0%, #8d0f03 100%);
+  background: radial-gradient(circle closest-side, #a91a0a 0 46%, #cf3520 50%, #b8210f 56% 84%, #7d1207);
   box-shadow:
-    0 0 0 4px #0b0908,
-    0 0 0 5px #3a3431,
+    0 0 0 1px #4d0a02,
     inset 0 2px 5px rgba(0, 0, 0, 0.6);
 }
 

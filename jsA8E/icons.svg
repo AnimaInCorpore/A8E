@@ -12,7 +12,7 @@
   <symbol id="cpu" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/><path d="M10.5 10.5h3v3h-3zM9.5 3v3.5M14.5 3v3.5M9.5 17.5V21M14.5 17.5V21M3 9.5h3.5M3 14.5h3.5M17.5 9.5H21M17.5 14.5H21"/></symbol>
   <symbol id="disk" viewBox="0 0 24 24"><path d="M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><circle cx="12" cy="10.5" r="2.5"/><path d="M12 15.8v1.7M20 7.5h-1.5"/></symbol>
   <symbol id="fast" viewBox="0 0 24 24"><path d="M4 6l7 6-7 6zM13 6l7 6-7 6z" fill="currentColor"/></symbol>
-  <symbol id="joystick" viewBox="0 0 24 24"><path d="M4 15.5h16V20H4zM12 15.5V9M6.5 12.5h2.5"/><circle cx="12" cy="6" r="2.8" fill="currentColor"/></symbol>
+  <symbol id="joystick" viewBox="0 0 24 24"><path d="M4 15.5h16V20H4zM5.5 12.7h2.6"/><path d="M10.6 15.5l.4-12h2l.4 12z" fill="currentColor"/></symbol>
   <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.2 10h.1M9.2 10h.1M12.2 10h.1M15.2 10h.1M18 10h.1M8 14h8"/></symbol>
   <symbol id="slash" viewBox="0 0 24 24"><path d="M4 20L20 4"/></symbol>
   <symbol id="keymap" viewBox="0 0 24 24"><path d="M2.5 18l4.2-12h.6l4.2 12M4 14h6M15 8.5h6M18.5 6L21 8.5 18.5 11M21 15.5h-6M17.5 13L15 15.5l2.5 2.5"/></symbol>

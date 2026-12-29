@@ -6,8 +6,14 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+- Dropping an `.asm` file on the display or the assembler editor of `jsA8E` opens it in the editor, assembles it and runs it. Other source files dropped with it are stored in HostFS for `.include`.
+
 ### Changed
 - The CRT shader of `jsA8E` reads 9 instead of 16 texels per screen pixel and draws the same picture faster.
+- The on-screen joystick of `jsA8E` is drawn from above after photos of a real CX40, with the hexagonal stick, the rubber boot and the ring, and without the cord.
+- The on-screen keyboard of `jsA8E` follows a photo of a real 800 XL more closely: textured case with bevelled corners and slots on three sides, dished key caps, brushed aluminium, smoked name strip and technical lettering.
+- The assembler editor of `jsA8E` opens directly below the display.
 - The release files for macOS and Windows (MinGW) contain SDL 2 and need no other library. The macOS file without `arm64` in its name is for Intel Macs. The files of v1.4.0 were replaced accordingly.
 
 ## v1.4.0 - 2026-12-29
