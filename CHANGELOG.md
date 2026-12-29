@@ -4,7 +4,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## v1.5.0 - 2026-12-29
 
 ### Added
 - Dropping an `.asm` file on the display or the assembler editor of `jsA8E` opens it in the editor, assembles it and runs it. Other source files dropped with it are stored in HostFS for `.include`.
