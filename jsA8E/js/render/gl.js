@@ -181,16 +181,10 @@
     if (!canvas) throw new Error("A8EGlRenderer: missing canvas");
     if (!paletteRgb || paletteRgb.length < 256 * 3)
       {throw new Error("A8EGlRenderer: missing palette");}
-    // Keep CRT internal scene resolution fixed to 2x horizontal, 1x vertical.
-    const sceneScaleX = 2;
-    const sceneScaleY = 1;
     if (texW <= 0 || texH <= 0)
       {throw new Error("A8EGlRenderer: invalid texture size");}
     if (viewW <= 0 || viewH <= 0)
       {throw new Error("A8EGlRenderer: invalid viewport size");}
-
-    const sceneW = viewW * sceneScaleX;
-    const sceneH = viewH * sceneScaleY;
 
     const gl2 = isWebGL2(gl);
 
@@ -215,7 +209,6 @@
     let crtUvLoc = -1;
     let crtSceneLoc = null;
     let crtSourceSizeLoc = null;
-    let crtScanlineSizeLoc = null;
     let crtOutputSizeLoc = null;
     let disposed = false;
 
@@ -276,9 +269,9 @@
           srcPixels,
         );}
 
-      // Pass 1: index + palette -> scene texture (at internal sceneScaleX/sceneScaleY resolution).
+      // Pass 1: index + palette -> scene texture.
       gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
-      gl.viewport(0, 0, sceneW, sceneH);
+      gl.viewport(0, 0, viewW, viewH);
       gl.useProgram(decodeProgram);
       setupQuad(gl, decodeBuf, decodePosLoc, decodeUvLoc);
       gl.activeTexture(gl.TEXTURE0);
@@ -370,7 +363,7 @@
         buildPaletteRgba(paletteRgb),
       );
 
-      // Offscreen scene texture (RGB after palette pass, at internal sceneScaleX/sceneScaleY resolution).
+      // Offscreen scene texture (RGB after palette pass).
       sceneTex = createTexture(
         gl,
         gl.TEXTURE2,
@@ -383,8 +376,8 @@
         gl.TEXTURE_2D,
         0,
         gl.RGBA,
-        sceneW,
-        sceneH,
+        viewW,
+        viewH,
         0,
         gl.RGBA,
         gl.UNSIGNED_BYTE,
@@ -455,7 +448,6 @@
       crtUvLoc = gl.getAttribLocation(crtProgram, "a_uv");
       crtSceneLoc = gl.getUniformLocation(crtProgram, "u_sceneTex");
       crtSourceSizeLoc = gl.getUniformLocation(crtProgram, "u_sourceSize");
-      crtScanlineSizeLoc = gl.getUniformLocation(crtProgram, "u_scanlineSize");
       crtOutputSizeLoc = gl.getUniformLocation(crtProgram, "u_outputSize");
 
       gl.useProgram(decodeProgram);
@@ -465,9 +457,7 @@
       gl.useProgram(crtProgram);
       if (crtSceneLoc !== null) gl.uniform1i(crtSceneLoc, 2);
       if (crtSourceSizeLoc !== null)
-        {gl.uniform2f(crtSourceSizeLoc, sceneW, sceneH);}
-      if (crtScanlineSizeLoc !== null)
-        {gl.uniform2f(crtScanlineSizeLoc, viewW, viewH);}
+        {gl.uniform2f(crtSourceSizeLoc, viewW, viewH);}
 
       return {
         paint: paint,

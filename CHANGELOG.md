@@ -4,6 +4,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Changed
+- The CRT shader of `jsA8E` reads 9 instead of 16 texels per screen pixel and draws the same picture faster.
+
 ## v1.4.0 - 2026-12-29
 
 ### Added
