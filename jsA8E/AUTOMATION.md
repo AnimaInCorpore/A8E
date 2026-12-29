@@ -53,7 +53,7 @@ Many methods accept duration arguments (`ms`, `holdMs`, `afterMs`, `interKeyDela
 | `1000` or `"1000"` or `"1000cycles"` | 1000 CPU cycles |
 | `"10ms"` | 10 milliseconds of emulated time |
 | `"2s"` | 2 seconds of emulated time |
-| `"3frames"` | 3 PAL frames |
+| `"3frames"` | 3 frames of the machine's video standard (PAL or NTSC) |
 
 **Millisecond-based durations** (`holdMs`, `afterMs`, `interKeyDelayMs`, `ms` in `waitForTime`):
 
@@ -225,14 +225,14 @@ Important `runXex(...)` options:
 | Method | Purpose / key options |
 |---|---|
 | `captureScreenshot(options)` | Returns a PNG screenshot. |
+| `collectArtifacts(options)` | Captures a schema-versioned artifact bundle with debug state, counters, trace, media state, and optional extras. |
+| `captureFailureState(options)` | Captures a schema-versioned failure bundle with the same base artifact data plus failure metadata. |
 
 `captureScreenshot(options)` returns:
 - `mimeType`: "image/png"
 - `width`, `height`: Image dimensions.
 - `base64`: The PNG data as a base64 string (default).
 - `bytes`: The raw PNG data as a `Uint8Array` (if `encoding: "bytes"` is passed). **Node.js Note:** Use `Buffer.from(result.bytes)` to convert this for `fs.writeFileSync`.
-| `collectArtifacts(options)` | Captures a schema-versioned artifact bundle with debug state, counters, trace, media state, and optional extras. |
-| `captureFailureState(options)` | Captures a schema-versioned failure bundle with the same base artifact data plus failure metadata. |
 
 Useful artifact options:
 

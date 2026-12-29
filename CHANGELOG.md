@@ -4,9 +4,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## v1.4.0 - 2026-12-29
 
 ### Added
+- `jsA8E` automation API (`window.A8EAutomation`), a headless Node runtime (`headless.js`) and an MCP server (`mcp_server.js`).
+- `jsA8E` snapshots that save and restore the whole machine, including HostFS.
+- `jsA8E` source-level debugger with breakpoints and stepping, and assembler support for includes, local labels, `.rept` and `END`.
+- The undocumented opcodes ANE (`$8B`) and LXA (`$AB`) in both cores.
+- The Altirra Hardware Reference Manual as Markdown in `AHRM/`, and an explicit GPLv2 license.
 - NTSC machines in native `A8E` (`-n`) and browser `jsA8E` (Video selector, `videoStandard` headless option): 262 lines, 1.79 MHz, the AHRM D.2 NTSC palette, and `$D014` = `$0F`. Based on PR #5 by Leonel Rivas.
 - Extended memory from AHRM 2.7 in both cores: 130XE 128K, RAMBO 192K/320K/576K/1088K, and COMPY 320K/576K, including separate ANTIC access (native `-128K` ... `-1088R`, browser Memory selector, `memoryExpansion` headless option). Based on PR #5 by Leonel Rivas.
 - Browser `jsA8E` workspace fullscreen button and a HostFS Run button for `.XEX` files (from PR #5 by Leonel Rivas).
@@ -14,15 +19,14 @@ All notable changes to this project will be documented in this file.
 - `implementation/HARDWARE_MODEL.md` describes what both cores emulate and lists the known deviations.
 
 ### Changed
+- Native `A8E` uses SDL 2 instead of SDL 1.2.
 - Both cores now emulate CPU, ANTIC, GTIA and POKEY cycle by cycle after the AHRM. Register writes, interrupts, WSYNC, DMA and mid-line changes take effect on their real cycle or color clock.
 - POKEY sound and timer IRQs come from the same counters. The output follows the AHRM model of DAC weights, saturation and the XL's amplifier stages.
 - The SIO command line now frames disk commands.
 - PIA port B now has a data direction register in both cores; input lines read the pull-ups and the ROM mapping follows the port pins (AHRM 2.5, 2.6).
 - The on-screen keyboard and joystick of `jsA8E` look like the real 800 XL and CX40, and the interface looks and works the same in Chrome and Firefox, on phones, tablets and desktops.
 - `jsA8E` no longer loads icons, fonts or libraries from other servers.
-- Browser `jsA8E` frame timing now accumulates CPU cycles and runs whole-frame steps with capped catch-up to reduce visible speed jitter.
 - The browser presents only finished frames, which reduces tearing.
-- Native `A8E` build caption/version is now injected at compile time from `jsA8E/version.json` (with `dev` fallback when unavailable).
 - The documentation names the AHRM as the reference for hardware emulation and describes the hardware behavior in one place.
 
 ### Fixed
@@ -33,6 +37,27 @@ All notable changes to this project will be documented in this file.
 - Restoring a `jsA8E` snapshot no longer loses RAM that sits under a banked-out ROM.
 - Browser interface: Start stayed disabled and settings showed "off" in worker mode, SHIFT and CONTROL lost their latch on a mouse click, the page was too wide on phones, and disk errors only showed in the console.
 - Native `A8E` now ignores out-of-range SDL keysyms (e.g. macOS Command/LGUI) when mapping to Atari key codes; previously hitting ⌘ would index past the key table and crash the emulator.
+
+## v1.3.0 - 2026-03-03
+
+### Added
+- Assembler editor panel in `jsA8E` that works with HostFS, with keyboard shortcuts.
+
+## v1.2.0 - 2026-02-23
+
+### Added
+- H: device with a HostFS file manager in `jsA8E`.
+- `jsA8E` can run the emulation and its sound in a Web Worker.
+- `jsA8E` loads disks and programs from `.zip` archives.
+- GitHub builds and release files for Linux, macOS and Windows.
+
+### Changed
+- Native `A8E` build caption/version is now injected at compile time from `jsA8E/version.json` (with `dev` fallback when unavailable).
+- Browser `jsA8E` frame timing now accumulates CPU cycles and runs whole-frame steps with capped catch-up to reduce visible speed jitter.
+- Browser rendering now requests `desynchronized` WebGL contexts and hints `canvas` transforms for smoother presentation.
+- POKEY audio mixing with non-linear volume and soft clipping.
+
+### Fixed
 - Hardened `jsA8E` SIO disk sector access checks across read/write/verify paths to reject invalid offsets consistently.
 
 ## v1.1.1 - 2026-02-17

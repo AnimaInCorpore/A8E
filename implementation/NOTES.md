@@ -75,6 +75,7 @@ Process rule: review this file before planning any improvement, and update it af
 
 Entries describe the code on their date. Files and functions named in older entries may be gone; the per-mode renderers in `jsA8E/js/core/playfield/` and their tests were replaced on 2026-12-29.
 
+- 2026-12-29: release v1.4.0. `CHANGELOG.md` has sections for v1.2.0 and v1.3.0 again. `.github/workflows/build.yml` builds the Apple Silicon version on `macos-latest`, because GitHub no longer offers `macos-14`. `jsA8E/tests/mcp_server.test.js` reads the version from `jsA8E/version.json`. Missing artifact colors (AHRM 6.4) are now listed as a deviation. Open: `macos-latest` is an Apple Silicon machine too, so no release file runs natively on Intel Macs.
 - 2026-12-29: both cores (`A8E/{6502,Antic,Gtia,Pia,Pokey,AtariIo}.{c,h}`, `A8E/tests/*`, `jsA8E/js/core/*`, `jsA8E/js/audio/runtime.js`, `jsA8E/tests/*`) now run the machine cycle by cycle as the [hardware model](HARDWARE_MODEL.md) describes.
   - CPU: instructions execute on their last bus cycle and poll interrupts on the second to last one. WSYNC is a halt window instead of a jump of the cycle counter.
   - ANTIC: the DMA clock and shift clock of AHRM 4.12 replace fetch tables and one renderer per mode. Fetches without DMA load the CPU's bus byte, and chips answer ANTIC's reads.

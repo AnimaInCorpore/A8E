@@ -27,10 +27,10 @@ python -m http.server 8000
 ## Build Version
 
 - The version text in the help (`?`) is loaded from `jsA8E/version.json` at runtime.
-- The GitHub workflow `.github/workflows/update-jsa8e-version.yml` updates that file automatically when a release is published.
-- Local/manual update is just:
-  - set `jsA8E/version.json` to the new tag (for example `v1.1.0`)
-  - commit and push
+- The native build takes its version from the same file, so set it before tagging a release:
+  - set `jsA8E/version.json` to the new tag (for example `v1.4.0`) and add the changelog section
+  - commit and push, then push the tag; `.github/workflows/build.yml` builds and publishes the release
+- `.github/workflows/update-jsa8e-version.yml` updates the file only for releases published by hand on GitHub. GitHub starts no further workflow for a release that a workflow published, so the website then needs a manual run of `.github/workflows/deploy-jsa8e.yml`.
 
 ## ROM and Boot Requirements
 

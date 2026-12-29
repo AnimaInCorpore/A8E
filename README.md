@@ -35,7 +35,7 @@ Both implementations emulate the same machine, a PAL Atari 800 XL (NTSC and exte
 - **POKEY:** sound, timers and IRQs from the same counters, noise, serial port, keyboard and paddles.
 - **SIO:** disk drive D1: with ATR and XEX files. The browser version's automation API can also mount D2: to D8:.
 
-Not emulated: light pens, cassettes, PIA interrupts, the exact timing of real disk drives, and a few rare chip effects. [The hardware model](implementation/HARDWARE_MODEL.md) describes the emulation in detail and lists every known deviation. Open checks with real software are in [the verification checklist](legacy/COLOR_CLOCK_ACCURACY.md).
+Not emulated: NTSC and PAL artifact colors, light pens, cassettes, PIA interrupts, the exact timing of real disk drives, and a few rare chip effects. [The hardware model](implementation/HARDWARE_MODEL.md) describes the emulation in detail and lists every known deviation. Open checks with real software are in [the verification checklist](legacy/COLOR_CLOCK_ACCURACY.md).
 
 ## ROM Requirements
 

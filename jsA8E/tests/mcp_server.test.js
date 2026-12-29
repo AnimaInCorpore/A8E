@@ -68,7 +68,7 @@ async function main() {
     });
     assert.equal(init.result.protocolVersion, '2025-11-25');
     assert.equal(init.result.capabilities.tools.listChanged, false);
-    assert.equal(init.result.serverInfo.version, 'v1.3.0');
+    assert.equal(init.result.serverInfo.version, require('../version.json').version);
 
     const list = await session.handlePayload({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
     assert.ok(list.result.tools.some(function (tool) { return tool.name === 'call_automation'; }));

@@ -185,6 +185,9 @@ GTIA:
   the missile fetch; it loads nothing (AHRM 6.5).
 - The one- or two-clock artifacts when leaving a GTIA mode in mid-line are missing
   (AHRM 6.10).
+- Artifact colors of a composite display are missing: hires pixels keep their
+  playfield hue on NTSC, and PAL does not blend the hues of neighboring lines
+  (AHRM 6.4, D.3, D.5).
 
 POKEY:
 
