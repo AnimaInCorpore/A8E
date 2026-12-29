@@ -68,17 +68,37 @@
     });
   }
 
+  // Icons live in icons.svg. Swapping the reference keeps the button's DOM
+  // intact, so a click that is in progress is not lost.
+  function iconMarkup(name) {
+    return '<svg class="icon" aria-hidden="true"><use href="icons.svg#' + name + '"></use></svg>';
+  }
+
+  function setIcon(el, name) {
+    const use = el.querySelector("use");
+    const href = "icons.svg#" + name;
+    if (use.getAttribute("href") !== href) use.setAttribute("href", href);
+  }
+
+  // Toggle buttons carry their state in the "active" class; settings expose it
+  // as aria-pressed, buttons that open a panel as aria-expanded.
+  function setToggle(btn, active) {
+    btn.classList.toggle("active", active);
+    btn.setAttribute(
+      btn.hasAttribute("aria-expanded") ? "aria-expanded" : "aria-pressed",
+      active ? "true" : "false",
+    );
+  }
+
   async function boot() {
     let canvas = document.getElementById("screen");
     const debugEl = document.getElementById("debug");
     canvas.tabIndex = 0;
     const nativeScreenW = canvas.width | 0;
     const nativeScreenH = canvas.height | 0;
-    let screenViewport = canvas.parentElement;
-    let layoutRoot =
-      screenViewport && screenViewport.closest
-        ? screenViewport.closest(".layout")
-        : null;
+    const screenViewport = canvas.parentElement;
+    const screenPanel = screenViewport.parentElement;
+    const topbar = document.querySelector(".topbar");
     const keyboardPanel = document.getElementById("keyboardPanel");
     const joystickPanel = document.getElementById("joystickPanel");
     let app = null;
@@ -131,7 +151,6 @@
     let ctx2d = null;
     let crtCanvas = null;
     let onLayoutResize = null;
-    let onPostLayoutResize = null;
     let onCrtContextLost = null;
     let onCrtContextRestored = null;
     let onFullscreenChange = null;
@@ -141,81 +160,53 @@
     let pendingRunPauseAction = null;
     let runPauseRequestToken = 0;
 
-    function readFlexGapPx(el) {
-      if (!el || !window.getComputedStyle) return 0;
-      const st = window.getComputedStyle(el);
-      const raw = st.rowGap && st.rowGap !== "normal" ? st.rowGap : st.gap;
-      const parsed = parseFloat(raw || "0");
-      return isFinite(parsed) ? Math.max(0, parsed) : 0;
+    function fitDisplayWidth(maxW, maxH) {
+      return Math.floor(Math.min(maxW, (maxH * nativeScreenW) / nativeScreenH));
     }
 
-    function isPanelVisible(el) {
-      return !!el && !el.hidden && el.getClientRects().length > 0;
-    }
-
-    function reservedPanelHeight(el) {
-      if (!isPanelVisible(el)) return 0;
-      const rect = el.getBoundingClientRect();
-      return Math.max(
-        0,
-        Math.ceil(rect.height + readFlexGapPx(el.parentElement)),
-      );
-    }
-
+    // Fits the display into the window above the on-screen keyboard, with the
+    // joystick beside or below it, whichever leaves the larger picture. In a
+    // window too low for that the display keeps its native height and the page
+    // scrolls.
     function resizeDisplayCanvas() {
-      const viewport = screenViewport || canvas.parentElement;
-      if (!viewport) return;
-      const rect = viewport.getBoundingClientRect();
-      const maxW = Math.max(1, Math.floor(rect.width || nativeScreenW));
-      const aspect = nativeScreenW / nativeScreenH;
-      let cssW = maxW;
-      let cssH = Math.round(cssW / aspect);
-
-      // In normal page layout, fit into both width and visible height while
-      // reserving space only for joystick. Keyboard may be below visible area.
-      // In fullscreen, fit only inside fullscreen viewport bounds.
+      document.documentElement.style.setProperty(
+        "--topbar-h",
+        topbar.offsetHeight + "px",
+      );
+      let cssW;
       if (isViewportFullscreen()) {
-        const vv = window.visualViewport;
-        const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-        const availableH = Math.floor(visibleBottom - rect.top - 8);
-        const maxH = Math.max(
-          1,
-          availableH || Math.floor(rect.height || nativeScreenH),
+        cssW = fitDisplayWidth(
+          screenViewport.clientWidth,
+          screenViewport.clientHeight,
         );
-        if (cssH > maxH) {
-          cssH = maxH;
-          cssW = Math.round(cssH * aspect);
-        }
       } else {
-        let availableNormalH = 0;
-        if (layoutRoot) {
-          const layoutRect = layoutRoot.getBoundingClientRect();
-          const topOffset = Math.max(0, rect.top - layoutRect.top);
-          availableNormalH = Math.floor(
-            layoutRoot.clientHeight - topOffset - 8,
+        const layoutStyle = window.getComputedStyle(screenPanel.parentElement);
+        const gap = parseFloat(layoutStyle.rowGap) || 0;
+        const maxW = screenPanel.clientWidth;
+        let maxH =
+          document.documentElement.clientHeight -
+          topbar.offsetHeight -
+          parseFloat(layoutStyle.paddingTop) -
+          parseFloat(layoutStyle.paddingBottom);
+        if (!keyboardPanel.hidden) maxH -= keyboardPanel.offsetHeight + gap;
+        cssW = fitDisplayWidth(maxW, Math.max(maxH, nativeScreenH));
+        if (!joystickPanel.hidden) {
+          const beside = fitDisplayWidth(
+            maxW - joystickPanel.offsetWidth - gap,
+            Math.max(maxH, nativeScreenH),
           );
-        } else {
-          const vvNormal = window.visualViewport;
-          const visibleBottomNormal = vvNormal
-            ? vvNormal.offsetTop + vvNormal.height
-            : window.innerHeight;
-          availableNormalH = Math.floor(visibleBottomNormal - rect.top - 8);
-        }
-        availableNormalH -= reservedPanelHeight(joystickPanel);
-        const normalMaxH = Math.max(
-          1,
-          availableNormalH || Math.floor(rect.height || nativeScreenH),
-        );
-        if (cssH > normalMaxH) {
-          cssH = normalMaxH;
-          cssW = Math.round(cssH * aspect);
+          const below = fitDisplayWidth(
+            maxW,
+            Math.max(maxH - joystickPanel.offsetHeight - gap, nativeScreenH),
+          );
+          screenPanel.classList.toggle("joystick-beside", beside >= below);
+          cssW = Math.max(beside, below);
         }
       }
 
-      const nextW = Math.max(1, cssW) + "px";
-      const nextH = Math.max(1, cssH) + "px";
-      if (canvas.style.width !== nextW) canvas.style.width = nextW;
-      if (canvas.style.height !== nextH) canvas.style.height = nextH;
+      canvas.style.width = cssW + "px";
+      canvas.style.height =
+        Math.round((cssW * nativeScreenH) / nativeScreenW) + "px";
     }
 
     function resizeCrtCanvas() {
@@ -335,10 +326,7 @@
       ctx2d = canvas.getContext("2d", { alpha: false });
     }
 
-    onLayoutResize = function () {
-      resizeCrtCanvas();
-      if (onPostLayoutResize) onPostLayoutResize();
-    };
+    onLayoutResize = resizeCrtCanvas;
     window.addEventListener("resize", onLayoutResize);
     if (window.visualViewport)
       {window.visualViewport.addEventListener("resize", onLayoutResize);}
@@ -387,7 +375,6 @@
     const diskStatus = document.getElementById("diskStatus");
     const atariKeyboard = document.getElementById("atariKeyboard");
     const joystickArea = document.getElementById("joystickArea");
-    const joystickStick = document.getElementById("joystickStick");
     const fireButton = document.getElementById("fireButton");
     const joystickGlows = {
       up: document.getElementById("glowUp"),
@@ -414,8 +401,6 @@
     };
     const pressedButtonRefCount = new WeakMap();
     const pressedButtonsBySource = new Map();
-    let keyboardScaleCheckQueued = false;
-    let keyboardScaleMismatchLogged = false;
     let flashTokenCounter = 0;
     let virtualTapTokenCounter = 0;
     const joystickState = {
@@ -427,9 +412,14 @@
     };
     let stickPointerId = null;
     let firePointerId = null;
-    let stickCenter = { x: 0, y: 0 };
-    const JOYSTICK_MAX_DEFLECT = 20;
-    const JOYSTICK_DEAD_ZONE = 5;
+    // Joystick geometry in units of the SVG viewBox (320 x 356).
+    const JOYSTICK_ART_WIDTH = 320;
+    const JOYSTICK_GRIP_X = 160;
+    const JOYSTICK_GRIP_Y = 176;
+    const JOYSTICK_MAX_TILT = 38;
+    const JOYSTICK_DEAD_ZONE = 9;
+    // Eight equal sectors: a direction counts from sin(22.5 deg) on.
+    const JOYSTICK_SECTOR = 0.3827;
     const JOYSTICK_DIRECTION_UP = {
       name: "up",
       key: "ArrowUp",
@@ -454,139 +444,6 @@
       code: "ArrowRight",
       sdlSym: 275,
     };
-
-    function parseKeyboardRowWeight(el) {
-      if (!el) return 1;
-      let parsed = NaN;
-      if (el.style && typeof el.style.getPropertyValue === "function") {
-        parsed = parseFloat(el.style.getPropertyValue("--w") || "");
-      }
-      if ((!isFinite(parsed) || parsed <= 0) && window.getComputedStyle) {
-        parsed = parseFloat(
-          window.getComputedStyle(el).getPropertyValue("--w") || "",
-        );
-      }
-      return isFinite(parsed) && parsed > 0 ? parsed : 1;
-    }
-
-    function logKeyboardScaleMismatch(details) {
-      if (keyboardScaleMismatchLogged) return;
-      keyboardScaleMismatchLogged = true;
-      console.warn(
-        "[A8E] Keyboard CSS scaling inconsistency detected:",
-        details,
-      );
-    }
-
-    function findMainUnitKey() {
-      if (!atariKeyboard) return null;
-      const keys = atariKeyboard.querySelectorAll(".main .row .key");
-      // The silver side keys are one layout unit wide (gist w:1), so the
-      // reference must be a weight-1 key. The first key in the block is ESC
-      // (--w: 1.25), so scan for an actual unit-width key instead.
-      for (let i = 0; i < keys.length; i++) {
-        if (Math.abs(parseKeyboardRowWeight(keys[i]) - 1) < 0.001) {
-          return keys[i];
-        }
-      }
-      return keys[0] || null;
-    }
-
-    function syncSideKeyWidthToMainUnit() {
-      const mainKey = findMainUnitKey();
-      if (!mainKey) return;
-      const mainW = mainKey.getBoundingClientRect().width;
-      if (!(mainW > 0)) return;
-      atariKeyboard.style.setProperty(
-        "--side-key-w",
-        Math.round(mainW * 100) / 100 + "px",
-      );
-    }
-
-    function checkKeyboardCssScalingConsistency() {
-      if (!atariKeyboard || !window.getComputedStyle) return;
-      if (!isPanelVisible(keyboardPanel)) return;
-      syncSideKeyWidthToMainUnit();
-
-      const rows = Array.from(atariKeyboard.querySelectorAll(".main .row"));
-      if (rows.length < 2) return;
-
-      const rowStats = [];
-      rows.forEach(function (row, index) {
-        const items = Array.from(row.children).filter(function (child) {
-          if (!child.classList) return false;
-          return (
-            child.classList.contains("key") || child.classList.contains("spacer")
-          );
-        });
-        if (items.length < 10) return;
-
-        let totalWeight = 0;
-        items.forEach(function (item) {
-          totalWeight += parseKeyboardRowWeight(item);
-        });
-        if (!(totalWeight > 0)) return;
-
-        const rowRect = row.getBoundingClientRect();
-        if (!(rowRect.width > 0)) return;
-        const st = window.getComputedStyle(row);
-        const gapPx = Math.max(
-          0,
-          parseFloat(st.columnGap || st.gap || "0") || 0,
-        );
-        const usableWidth =
-          rowRect.width - gapPx * Math.max(0, items.length - 1);
-        if (!(usableWidth > 0)) return;
-
-        rowStats.push({
-          row: index + 1,
-          totalWeight: totalWeight,
-          unitPx: usableWidth / totalWeight,
-        });
-      });
-      if (rowStats.length < 2) return;
-
-      const reference = rowStats[0];
-      const weightDrift = [];
-      const unitDrift = [];
-      for (let i = 1; i < rowStats.length; i++) {
-        const row = rowStats[i];
-        if (Math.abs(row.totalWeight - reference.totalWeight) > 0.01)
-          {weightDrift.push(row.row);}
-        if (Math.abs(row.unitPx - reference.unitPx) > 0.75)
-          {unitDrift.push(row.row);}
-      }
-
-      let sideHeightDrift = false;
-      const mainKey = findMainUnitKey();
-      const sideKey = atariKeyboard.querySelector(".side-key");
-      if (mainKey && sideKey) {
-        const mainH = mainKey.getBoundingClientRect().height;
-        const sideH = sideKey.getBoundingClientRect().height;
-        sideHeightDrift = Math.abs(mainH - sideH) > 1;
-      }
-
-      const mismatch =
-        weightDrift.length > 0 || unitDrift.length > 0 || sideHeightDrift;
-      if (mismatch) {
-        logKeyboardScaleMismatch({
-          weightRows: weightDrift,
-          unitRows: unitDrift,
-          sideHeight: sideHeightDrift,
-        });
-      }
-    }
-
-    function queueKeyboardScaleConsistencyCheck() {
-      if (keyboardScaleCheckQueued) return;
-      keyboardScaleCheckQueued = true;
-      requestAnimationFrame(function () {
-        keyboardScaleCheckQueued = false;
-        checkKeyboardCssScalingConsistency();
-      });
-    }
-
-    onPostLayoutResize = queueKeyboardScaleConsistencyCheck;
 
     if (
       !useWorkerApp &&
@@ -641,11 +498,6 @@
             nextCanvas.classList.remove("crtEnabled");
             parent.replaceChild(nextCanvas, canvas);
             canvas = nextCanvas;
-            screenViewport = canvas.parentElement;
-            layoutRoot =
-              screenViewport && screenViewport.closest
-                ? screenViewport.closest(".layout")
-                : null;
             canvas.tabIndex = 0;
             gl = null;
             ctx2d = canvas.getContext("2d", { alpha: false });
@@ -674,9 +526,8 @@
     window.addEventListener("beforeunload", cleanup);
 
     function setRunPauseButton(running, pendingAction) {
-      btnStart.innerHTML = running
-        ? '<i class="fa-solid fa-pause"></i>'
-        : '<i class="fa-solid fa-play"></i>';
+      setIcon(btnStart, running ? "pause" : "play");
+      keyboardPanel.classList.toggle("powered", running);
       const label = pendingAction === "pause"
         ? "Pausing emulation..."
         : pendingAction === "start"
@@ -699,21 +550,16 @@
       if (!secondaryControls || !btnControlsCollapse) return;
       const isExpanded = !!expanded;
       secondaryControls.hidden = !isExpanded;
-      btnControlsCollapse.innerHTML = isExpanded
-        ? '<i class="fa-solid fa-chevron-up"></i>'
-        : '<i class="fa-solid fa-chevron-down"></i>';
-      const label = isExpanded
+      setIcon(btnControlsCollapse, isExpanded ? "chevron-up" : "chevron-down");
+      btnControlsCollapse.title = isExpanded
         ? "Collapse the secondary toolbar controls."
         : "Expand the secondary toolbar controls.";
-      btnControlsCollapse.title = label;
-      btnControlsCollapse.setAttribute("aria-label", label);
       btnControlsCollapse.setAttribute(
         "aria-expanded",
         isExpanded ? "true" : "false",
       );
       if (skipLayoutRefresh) return;
       resizeCrtCanvas();
-      queueKeyboardScaleConsistencyCheck();
     }
 
     function getRunPauseDisplayState(running) {
@@ -730,9 +576,14 @@
     }
 
     if (app && typeof app.onDebugStateChange === "function") {
-      app.onDebugStateChange(function (state) {
-        if (!state || typeof state.running !== "boolean") return;
-        setButtons(!!state.running);
+      // Fires every frame, more often than the buttons need an update.
+      let statusTimer = 0;
+      app.onDebugStateChange(function () {
+        if (statusTimer) return;
+        statusTimer = window.setTimeout(function () {
+          statusTimer = 0;
+          updateStatus();
+        }, 100);
       });
     }
 
@@ -764,52 +615,40 @@
     }
 
     function updateFullscreenButton() {
-      if (!btnFullscreen) return;
       const active = isViewportFullscreen();
-      btnFullscreen.innerHTML = active
-        ? '<i class="fa-solid fa-compress"></i>'
-        : '<i class="fa-solid fa-expand"></i>';
-      btnFullscreen.title = active
+      const label = active
         ? "Exit fullscreen mode and return to the normal emulator layout."
         : "Enter fullscreen mode for the emulator display area.";
-      btnFullscreen.setAttribute(
-        "aria-label",
-        active
-          ? "Exit fullscreen mode and return to the normal emulator layout."
-          : "Enter fullscreen mode for the emulator display area.",
-      );
+      setIcon(btnFullscreen, active ? "compress" : "expand");
+      btnFullscreen.title = label;
+      btnFullscreen.setAttribute("aria-label", label);
     }
 
     function updateAppFullscreenButton() {
-      if (!btnAppFullscreen) return;
       const active = isAppFullscreen();
       const label = active
         ? "Exit fullscreen mode for the complete emulator workspace."
         : "Enter fullscreen mode for the complete emulator workspace.";
-      btnAppFullscreen.innerHTML = active
-        ? '<i class="fa-solid fa-compress"></i>'
-        : '<i class="fa-solid fa-window-maximize"></i>';
+      setIcon(btnAppFullscreen, active ? "compress" : "workspace");
       btnAppFullscreen.title = label;
       btnAppFullscreen.setAttribute("aria-label", label);
     }
 
+    function removeFullscreenHint() {
+      const hint = screenViewport.querySelector(".fullscreen-hint");
+      if (hint) hint.remove();
+    }
+
     function showFullscreenHint() {
-      if (!screenViewport) return;
-      const existing = screenViewport.querySelector(".fullscreen-hint");
-      if (existing) existing.remove();
+      removeFullscreenHint();
       const hint = document.createElement("div");
       hint.className = "fullscreen-hint";
       hint.textContent = "Press Escape or F11 to exit fullscreen";
-      hint.style.cssText =
-        "position:absolute;bottom:1.5em;left:50%;transform:translateX(-50%);" +
-        "background:rgba(0,0,0,0.65);color:#fff;padding:0.4em 1em;" +
-        "border-radius:4px;font:14px/1.4 sans-serif;pointer-events:none;" +
-        "z-index:9999;opacity:1;transition:opacity 0.5s ease;";
       screenViewport.appendChild(hint);
       setTimeout(function () {
-        hint.style.opacity = "0";
+        hint.classList.add("fade");
         setTimeout(function () {
-          if (hint.parentNode) hint.parentNode.removeChild(hint);
+          hint.remove();
         }, 500);
       }, 2500);
     }
@@ -831,7 +670,6 @@
           updateFullscreenButton();
           updateAppFullscreenButton();
           resizeCrtCanvas();
-          queueKeyboardScaleConsistencyCheck();
           focusCanvas(false);
         })
         .catch(function () {
@@ -979,7 +817,7 @@
       if (!atariKeyboard) return;
       const buttons = keyboardModifierButtons[modifier] || [];
       buttons.forEach(function (button) {
-        button.classList.toggle("active", active);
+        setToggle(button, active);
       });
     }
 
@@ -1218,42 +1056,30 @@
       else app.onKeyUp(ev);
     }
 
-    function getJoystickStickCenter() {
-      if (!joystickArea) return { x: 0, y: 0 };
-      const boot = joystickArea.querySelector(".cx40-boot");
-      const rect = boot
-        ? boot.getBoundingClientRect()
-        : joystickArea.getBoundingClientRect();
-      return {
-        x: rect.left + rect.width / 2,
-        y: rect.top + rect.height / 2,
-      };
-    }
-
-    function updateJoystickStick(dx, dy) {
-      if (!joystickStick) return;
-      const distance = Math.sqrt(dx * dx + dy * dy);
-      if (distance > JOYSTICK_MAX_DEFLECT) {
-        dx = (dx / distance) * JOYSTICK_MAX_DEFLECT;
-        dy = (dy / distance) * JOYSTICK_MAX_DEFLECT;
-      }
-      joystickStick.style.transform = "translate(" + dx + "px, " + dy + "px)";
-    }
-
     function resetJoystickStick() {
-      if (joystickStick) joystickStick.style.transform = "";
+      joystickArea.classList.remove("grabbing");
+      joystickArea.style.removeProperty("--tilt-x");
+      joystickArea.style.removeProperty("--tilt-y");
       setJoystickDirection(false, false, false, false);
     }
 
     function processJoystickMove(clientX, clientY) {
-      const dx = clientX - stickCenter.x;
-      const dy = clientY - stickCenter.y;
-      updateJoystickStick(dx, dy);
+      const rect = joystickArea.getBoundingClientRect();
+      const scale = rect.width / JOYSTICK_ART_WIDTH;
+      const dx = (clientX - rect.left) / scale - JOYSTICK_GRIP_X;
+      const dy = (clientY - rect.top) / scale - JOYSTICK_GRIP_Y;
+      const distance = Math.hypot(dx, dy);
+      const tilt = distance > JOYSTICK_MAX_TILT ? JOYSTICK_MAX_TILT / distance : 1;
+      joystickArea.style.setProperty("--tilt-x", (dx * tilt).toFixed(1) + "px");
+      joystickArea.style.setProperty("--tilt-y", (dy * tilt).toFixed(1) + "px");
+
+      const threshold =
+        distance > JOYSTICK_DEAD_ZONE ? distance * JOYSTICK_SECTOR : Infinity;
       setJoystickDirection(
-        dy < -JOYSTICK_DEAD_ZONE,
-        dy > JOYSTICK_DEAD_ZONE,
-        dx < -JOYSTICK_DEAD_ZONE,
-        dx > JOYSTICK_DEAD_ZONE,
+        dy < -threshold,
+        dy > threshold,
+        dx < -threshold,
+        dx > threshold,
       );
     }
 
@@ -1266,7 +1092,6 @@
     function resetJoystickControls() {
       stickPointerId = null;
       firePointerId = null;
-      if (joystickStick) joystickStick.classList.remove("grabbing");
       resetJoystickStick();
       setJoystickFire(false);
     }
@@ -1275,7 +1100,6 @@
       let changed = false;
       if (pointerId === stickPointerId) {
         stickPointerId = null;
-        if (joystickStick) joystickStick.classList.remove("grabbing");
         resetJoystickStick();
         changed = true;
       }
@@ -1290,18 +1114,14 @@
     function setJoystickEnabled(active) {
       if (!btnJoystick || !joystickPanel) return;
       const enabled = !!active;
-      btnJoystick.classList.toggle("active", enabled);
+      setToggle(btnJoystick, enabled);
       joystickPanel.hidden = !enabled;
-
-      const label = enabled
+      btnJoystick.title = enabled
         ? "Hide the on-screen joystick controls."
         : "Show the on-screen joystick controls.";
-      btnJoystick.title = label;
-      btnJoystick.setAttribute("aria-label", label);
 
       if (!enabled) resetJoystickControls();
       resizeCrtCanvas();
-      queueKeyboardScaleConsistencyCheck();
       focusCanvas(true);
     }
 
@@ -1320,18 +1140,14 @@
     function setKeyboardEnabled(active) {
       if (!btnKeyboard || !keyboardPanel) return;
       const enabled = !!active;
-      btnKeyboard.classList.toggle("active", enabled);
+      setToggle(btnKeyboard, enabled);
       keyboardPanel.hidden = !enabled;
-
-      const label = enabled
+      btnKeyboard.title = enabled
         ? "Hide the on-screen keyboard controls."
         : "Show the on-screen keyboard controls.";
-      btnKeyboard.title = label;
-      btnKeyboard.setAttribute("aria-label", label);
 
       if (!enabled) resetKeyboardControls();
       resizeCrtCanvas();
-      queueKeyboardScaleConsistencyCheck();
       focusCanvas(true);
     }
 
@@ -1339,12 +1155,10 @@
       const normalizedMode = mode === "original" ? "original" : "translated";
       const translated = normalizedMode === "translated";
       if (btnKeyboardMap) {
-        btnKeyboardMap.classList.toggle("active", translated);
-        const label = translated
+        setToggle(btnKeyboardMap, translated);
+        btnKeyboardMap.title = translated
           ? "Keyboard mapping: translated symbols for local layouts (recommended for BASIC typing)."
           : "Keyboard mapping: original Atari key positions (US layout style).";
-        btnKeyboardMap.title = label;
-        btnKeyboardMap.setAttribute("aria-label", label);
       }
       if (
         applyToApp &&
@@ -1369,48 +1183,30 @@
       return Promise.resolve();
     }
 
+    function setLoadedIcon(el, loaded) {
+      el.classList.toggle("loaded", loaded);
+      el.setAttribute("aria-label", loaded ? "loaded" : "not loaded");
+      setIcon(el, loaded ? "loaded" : "not-loaded");
+    }
+
     function updateStatus() {
-      // Update OS ROM status icon
-      if (app.hasOsRom()) {
-        romOsStatus.classList.remove("fa-circle-xmark");
-        romOsStatus.classList.add("fa-circle-check");
-      } else {
-        romOsStatus.classList.remove("fa-circle-check");
-        romOsStatus.classList.add("fa-circle-xmark");
-      }
-
-      // Update BASIC ROM status icon
-      if (app.hasBasicRom()) {
-        romBasicStatus.classList.remove("fa-circle-xmark");
-        romBasicStatus.classList.add("fa-circle-check");
-      } else {
-        romBasicStatus.classList.remove("fa-circle-check");
-        romBasicStatus.classList.add("fa-circle-xmark");
-      }
-
-      // Update disk status icon
-      const d1Mounted = app.hasMountedDiskForDeviceSlot(0);
-      if (d1Mounted) {
-        diskStatus.classList.remove("fa-circle-xmark");
-        diskStatus.classList.add("fa-circle-check");
-      } else {
-        diskStatus.classList.remove("fa-circle-check");
-        diskStatus.classList.add("fa-circle-xmark");
-      }
+      setLoadedIcon(romOsStatus, app.hasOsRom());
+      setLoadedIcon(romBasicStatus, app.hasBasicRom());
+      setLoadedIcon(diskStatus, app.hasMountedDiskForDeviceSlot(0));
 
       // Reconcile config toggle buttons with the app's current state so that
       // snapshot restore (which writes config internally) keeps the UI in sync.
       if (btnTurbo && typeof app.getTurbo === "function") {
-        btnTurbo.classList.toggle("active", !!app.getTurbo());
+        setToggle(btnTurbo, !!app.getTurbo());
       }
       if (btnSioTurbo && typeof app.getSioTurbo === "function") {
-        btnSioTurbo.classList.toggle("active", !!app.getSioTurbo());
+        setToggle(btnSioTurbo, !!app.getSioTurbo());
       }
       if (btnAudio && typeof app.getAudioEnabled === "function") {
-        btnAudio.classList.toggle("active", !!app.getAudioEnabled());
+        setToggle(btnAudio, !!app.getAudioEnabled());
       }
       if (btnOptionOnStart && typeof app.getOptionOnStart === "function") {
-        btnOptionOnStart.classList.toggle("active", !!app.getOptionOnStart());
+        setToggle(btnOptionOnStart, !!app.getOptionOnStart());
       }
       if (typeof app.getKeyboardMappingMode === "function") {
         setKeyboardMappingMode(app.getKeyboardMappingMode(), false);
@@ -1421,9 +1217,12 @@
 
     function bindToggleButton(btn, onToggle) {
       if (!btn) return;
-      btn.addEventListener("click", function () {
-        const active = btn.classList.toggle("active");
+      btn.addEventListener("click", function (e) {
+        const active = !btn.classList.contains("active");
+        setToggle(btn, active);
         onToggle(active);
+        // Back to the display after a click; keyboard users stay on the button.
+        if (e.detail > 0) focusCanvas(true);
       });
     }
 
@@ -1477,11 +1276,32 @@
       focusCanvas(false);
     });
 
+    document.getElementById("btnPower").addEventListener("click", function () {
+      btnReset.click();
+    });
+
     if (btnControlsCollapse && secondaryControls) {
       btnControlsCollapse.addEventListener("click", function () {
         setSecondaryControlsExpanded(secondaryControls.hidden);
       });
     }
+
+    // iPhone browsers have no element fullscreen.
+    if (!canvas.requestFullscreen && !canvas.webkitRequestFullscreen) {
+      btnFullscreen.hidden = true;
+      btnAppFullscreen.hidden = true;
+    }
+
+    // The help is a native <details>; Escape and a press elsewhere close it.
+    const help = document.getElementById("help");
+    document.addEventListener("pointerdown", function (e) {
+      if (!help.contains(e.target)) help.open = false;
+    });
+    help.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape" || !help.open) return;
+      help.open = false;
+      help.querySelector("summary").focus();
+    });
 
     if (btnFullscreen) {
       btnFullscreen.addEventListener("click", function () {
@@ -1498,6 +1318,7 @@
         Promise.resolve(op).catch(function () {
           // Fullscreen error - silently ignore
         });
+        focusCanvas(true);
       });
     }
 
@@ -1505,8 +1326,8 @@
       updateFullscreenButton();
       updateAppFullscreenButton();
       resizeCrtCanvas();
-      queueKeyboardScaleConsistencyCheck();
       if (isViewportFullscreen()) showFullscreenHint();
+      else removeFullscreenHint();
     };
     document.addEventListener("fullscreenchange", onFullscreenChange);
     document.addEventListener("webkitfullscreenchange", onFullscreenChange);
@@ -1523,13 +1344,15 @@
 
     if (btnJoystick && joystickPanel) {
       btnJoystick.addEventListener("click", function () {
-        setJoystickEnabled(!btnJoystick.classList.contains("active"));
+        setJoystickEnabled(joystickPanel.hidden);
+        joystickPanel.scrollIntoView({ block: "nearest" });
       });
     }
 
     if (btnKeyboard && keyboardPanel) {
       btnKeyboard.addEventListener("click", function () {
-        setKeyboardEnabled(!btnKeyboard.classList.contains("active"));
+        setKeyboardEnabled(keyboardPanel.hidden);
+        keyboardPanel.scrollIntoView({ block: "nearest" });
       });
     }
 
@@ -1581,6 +1404,12 @@
         }
         window.location.reload();
       });
+    }
+
+    // A mouse press on an on-screen control must not take the focus from the
+    // display: its blur handler releases all keys and latched modifiers.
+    function keepFocus(e) {
+      e.preventDefault();
     }
 
     function getKeyboardButtonFromTarget(target) {
@@ -1669,11 +1498,11 @@
 
     if (atariKeyboard) {
       indexKeyboardButtons();
+      atariKeyboard.addEventListener("mousedown", keepFocus);
       atariKeyboard.addEventListener("pointerdown", onKeyboardPointerDown);
       atariKeyboard.addEventListener("pointerleave", onKeyboardPointerLeave);
       // Keyboard accessibility fallback for focused on-screen key buttons.
       atariKeyboard.addEventListener("keydown", onKeyboardAccessibilityKeyDown);
-      queueKeyboardScaleConsistencyCheck();
     }
 
     function onJoystickPointerDown(e) {
@@ -1690,8 +1519,7 @@
       } else {
         if (stickPointerId !== null) return;
         stickPointerId = e.pointerId;
-        stickCenter = getJoystickStickCenter();
-        if (joystickStick) joystickStick.classList.add("grabbing");
+        joystickArea.classList.add("grabbing");
         processJoystickMove(e.clientX, e.clientY);
       }
 
@@ -1720,7 +1548,21 @@
       }
     }
 
-    if (joystickArea && joystickStick && fireButton) {
+    // Space and Enter work the focused fire button; the stick itself has the
+    // arrow keys on the display.
+    function onFireButtonKey(e) {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      setJoystickFire(e.type === "keydown");
+    }
+
+    if (joystickArea && fireButton) {
+      fireButton.addEventListener("keydown", onFireButtonKey);
+      fireButton.addEventListener("keyup", onFireButtonKey);
+      fireButton.addEventListener("blur", function () {
+        if (firePointerId === null) setJoystickFire(false);
+      });
+      joystickArea.addEventListener("mousedown", keepFocus);
       joystickArea.addEventListener("pointerdown", onJoystickPointerDown);
       joystickArea.addEventListener("pointermove", handleJoystickPointerMove);
       joystickArea.addEventListener(
@@ -1741,65 +1583,65 @@
       return name.substring(dot).toLowerCase();
     }
 
-    function isZipFileName(name) {
-      return getLowercaseExtension(name) === ".zip";
-    }
+    // Returns the first .atr (preferred) or .xex entry of a ZIP archive, read
+    // through the central directory.
+    async function readDiskFromZip(buffer) {
+      const view = new DataView(buffer);
+      let end = buffer.byteLength - 22;
+      while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+      if (end < 0) throw new Error("Invalid ZIP archive.");
 
-    function pickDiskEntryFromZip(unzipped) {
-      const names = Object.keys(unzipped || {});
-      let atrName = "";
-      let xexName = "";
-      for (let i = 0; i < names.length; i += 1) {
-        const entryName = names[i];
-        const ext = getLowercaseExtension(entryName);
-        if (!atrName && ext === ".atr") atrName = entryName;
-        if (!xexName && ext === ".xex") xexName = entryName;
+      const entries = [];
+      let pos = view.getUint32(end + 16, true);
+      for (let i = view.getUint16(end + 10, true); i > 0; i--) {
+        if (view.getUint32(pos, true) !== 0x02014b50)
+          {throw new Error("Invalid ZIP archive.");}
+        const nameLength = view.getUint16(pos + 28, true);
+        entries.push({
+          name: new TextDecoder().decode(new Uint8Array(buffer, pos + 46, nameLength)),
+          method: view.getUint16(pos + 10, true),
+          size: view.getUint32(pos + 20, true),
+          offset: view.getUint32(pos + 42, true),
+        });
+        pos +=
+          46 + nameLength + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
       }
-      return atrName || xexName || "";
-    }
 
-    function uint8ArrayToArrayBuffer(bytes) {
-      return bytes.buffer.slice(
-        bytes.byteOffset,
-        bytes.byteOffset + bytes.byteLength,
-      );
+      function findByExtension(ext) {
+        return entries.find(function (entry) {
+          return getLowercaseExtension(entry.name) === ext;
+        });
+      }
+      const entry = findByExtension(".atr") || findByExtension(".xex");
+      if (!entry) throw new Error("ZIP archive does not contain .atr or .xex files.");
+      const start =
+        entry.offset +
+        30 +
+        view.getUint16(entry.offset + 26, true) +
+        view.getUint16(entry.offset + 28, true);
+      let data = buffer.slice(start, start + entry.size);
+      if (entry.method === 8) {
+        const inflated = new Blob([data])
+          .stream()
+          .pipeThrough(new window.DecompressionStream("deflate-raw"));
+        data = await new Response(inflated).arrayBuffer();
+      } else if (entry.method !== 0) {
+        throw new Error("Unsupported ZIP compression: " + entry.name);
+      }
+      if (!data.byteLength) throw new Error("ZIP entry is empty: " + entry.name);
+      return { buffer: data, name: entry.name };
     }
 
     async function resolveDiskInputFile(file) {
       const rawBuffer = await Util.readFileAsArrayBuffer(file);
-      if (!isZipFileName(file && file.name)) {
-        return {
-          buffer: rawBuffer,
-          name: (file && file.name) || "disk.atr",
-        };
-      }
+      const name = (file && file.name) || "disk.atr";
+      if (getLowercaseExtension(name) === ".zip") return readDiskFromZip(rawBuffer);
+      return { buffer: rawBuffer, name: name };
+    }
 
-      const unzipSync = window.fflate && window.fflate.unzipSync;
-      if (typeof unzipSync !== "function") {
-        throw new Error("ZIP support unavailable (fflate not loaded).");
-      }
-
-      let unzipped = null;
-      try {
-        unzipped = unzipSync(new Uint8Array(rawBuffer));
-      } catch (e) {
-        throw new Error("Invalid ZIP archive: " + ((e && e.message) || e));
-      }
-
-      const entryName = pickDiskEntryFromZip(unzipped);
-      if (!entryName) {
-        throw new Error("ZIP archive does not contain .atr or .xex files.");
-      }
-
-      const entryBytes = unzipped[entryName];
-      if (!(entryBytes instanceof Uint8Array) || entryBytes.length === 0) {
-        throw new Error("ZIP entry is empty or invalid: " + entryName);
-      }
-
-      return {
-        buffer: uint8ArrayToArrayBuffer(entryBytes),
-        name: entryName,
-      };
+    function reportLoadError(name, err) {
+      console.error("File load error:", err);
+      window.alert("Could not load " + name + ": " + ((err && err.message) || err));
     }
 
     function attachFileInput(inputEl, handler, resolveFile) {
@@ -1817,7 +1659,7 @@
           await Promise.resolve(handler(resolved.buffer, resolved.name || file.name));
           updateStatus();
         } catch (e) {
-          console.error("File load error:", e);
+          reportLoadError(file.name, e);
         }
         inputEl.value = "";
       });
@@ -1879,8 +1721,12 @@
         for (let i = 0; i < files.length; i++) {
           const file = files[i];
           if (isDiskFileName(file.name)) {
-            const resolved = await resolveDiskInputFile(file);
-            await mountDiskAndAutoStart(resolved.buffer, resolved.name || file.name);
+            try {
+              const resolved = await resolveDiskInputFile(file);
+              await mountDiskAndAutoStart(resolved.buffer, resolved.name);
+            } catch (e) {
+              reportLoadError(file.name, e);
+            }
             return;
           }
         }
@@ -1975,6 +1821,7 @@
       clearPhysicalModifiers();
       clearPhysicalKeyVisuals();
       resetKeyboardControls();
+      resetJoystickControls();
       if (app && app.releaseAllKeys) app.releaseAllKeys();
     }
 
@@ -2021,7 +1868,6 @@
     }
     if (btnKeyboard && keyboardPanel) {
       const keyboardActive = !isMobile();
-      btnKeyboard.classList.toggle("active", keyboardActive);
       setKeyboardEnabled(keyboardActive);
     }
 
@@ -2052,7 +1898,10 @@
       window.A8EAutomation.attach({
         app: app,
         canvas: canvas,
-        focusCanvas: focusCanvas,
+        // Called from the panels too, so the page must stay where it is.
+        focusCanvas: function () {
+          focusCanvas(true);
+        },
         updateStatus: updateStatus,
       });
     }
@@ -2070,6 +1919,9 @@
 
   window.A8EUI = {
     boot: boot,
+    iconMarkup: iconMarkup,
+    setIcon: setIcon,
+    setToggle: setToggle,
     getApp: function () {
       return currentApp;
     },

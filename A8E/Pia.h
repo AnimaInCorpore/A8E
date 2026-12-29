@@ -29,6 +29,9 @@
 #define IO_PACTL 0xd302
 #define IO_PBCTL 0xd303
 
+/* PBCTL bits 5-3 = 110 drive CB2, the SIO command line, low (AHRM 9.1). */
+#define PIA_SIO_COMMAND(pbctl) (((pbctl) & 0x38) == 0x30)
+
 u8 *Pia_PORTA(_6502_Context_t *pContext, u8 *pValue);
 u8 *Pia_PORTB(_6502_Context_t *pContext, u8 *pValue);
 u8 *Pia_PACTL(_6502_Context_t *pContext, u8 *pValue);

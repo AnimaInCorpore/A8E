@@ -46,6 +46,13 @@
 #define AT_RELATIVE 11
 #define AT_INDIRECT 12
 
+#define OPCODE_BRK 0x00
+#define OPCODE_RTI 0x40
+
+#define NMI_VECTOR 0xfffa
+#define IRQ_VECTOR 0xfffe
+#define INTERRUPT_CYCLES 7
+
 #define READ_ACCESS \
 	pContext->AccessFunction(pContext, NULL)
 
@@ -104,14 +111,7 @@ void _6502_BIT(_6502_Context_t *);
 void _6502_CMP(_6502_Context_t *);
 void _6502_CPX(_6502_Context_t *);
 void _6502_CPY(_6502_Context_t *);
-void _6502_BCC(_6502_Context_t *);
-void _6502_BCS(_6502_Context_t *);
-void _6502_BEQ(_6502_Context_t *);
-void _6502_BMI(_6502_Context_t *);
-void _6502_BNE(_6502_Context_t *);
-void _6502_BPL(_6502_Context_t *);
-void _6502_BVC(_6502_Context_t *);
-void _6502_BVS(_6502_Context_t *);
+void _6502_Branch(_6502_Context_t *);
 void _6502_BRK(_6502_Context_t *);
 void _6502_JMP(_6502_Context_t *);
 void _6502_JSR(_6502_Context_t *);
@@ -487,14 +487,14 @@ _6502_OpcodeFunction_t m_a6502OpcodeFunctionList[] =
 		_6502_CMP,
 		_6502_CPX,
 		_6502_CPY,
-		_6502_BCC,
-		_6502_BCS,
-		_6502_BEQ,
-		_6502_BMI,
-		_6502_BNE,
-		_6502_BPL,
-		_6502_BVC,
-		_6502_BVS,
+		_6502_Branch, /* BCC */
+		_6502_Branch, /* BCS */
+		_6502_Branch, /* BEQ */
+		_6502_Branch, /* BMI */
+		_6502_Branch, /* BNE */
+		_6502_Branch, /* BPL */
+		_6502_Branch, /* BVC */
+		_6502_Branch, /* BVS */
 		_6502_BRK,
 		_6502_JMP,
 		_6502_JSR,
@@ -592,6 +592,12 @@ u8 m_aBinToBcdTable[100] =
 *
 ********************************************************************/
 
+/* Signed value of a byte (two's complement), independent of the char signedness. */
+static int _6502_Signed8(u8 cValue)
+{
+	return (cValue & 0x80) ? (int)cValue - 0x100 : (int)cValue;
+}
+
 static u8 _6502_GetPs(_6502_Context_t *pContext)
 {
 	u8 cPs = 0x20;
@@ -650,45 +656,47 @@ static u8 _6502_GetPsWithB(_6502_Context_t *pContext, u8 cBreakFlag)
 	return cPs;
 }
 
-static void _6502_ServiceInterrupt(_6502_Context_t *pContext, u16 sVector, u8 cBreakFlag, u16 sPcToPush)
+static void _6502_BeginInterrupt(_6502_Context_t *pContext, u16 sVector, u8 cBreakFlag, u16 sPcToPush)
+{
+	pContext->ePending = CPU_PENDING_INTERRUPT;
+	pContext->sInterruptVector = sVector;
+	pContext->cInterruptBreakFlag = cBreakFlag;
+	pContext->sNextPc = sPcToPush;
+	pContext->llCycleCounter += INTERRUPT_CYCLES;
+}
+
+static void _6502_CompleteInterrupt(_6502_Context_t *pContext)
 {
 	/* Push PC and P, then vector. Stack always lives in RAM ($0100-$01FF). */
-	RAM[0x100 + CPU.sp] = (u8)(sPcToPush >> 8);
+	RAM[0x100 + CPU.sp] = (u8)(pContext->sNextPc >> 8);
 	CPU.sp--;
-	RAM[0x100 + CPU.sp] = (u8)sPcToPush;
+	RAM[0x100 + CPU.sp] = (u8)pContext->sNextPc;
 	CPU.sp--;
-	RAM[0x100 + CPU.sp] = _6502_GetPsWithB(pContext, cBreakFlag);
+	RAM[0x100 + CPU.sp] = _6502_GetPsWithB(pContext, pContext->cInterruptBreakFlag);
 	CPU.sp--;
 
 	PS.i = 1;
-	CPU.pc = RAM[sVector] | (RAM[sVector + 1] << 8);
+	CPU.pc = RAM[pContext->sInterruptVector] | (RAM[pContext->sInterruptVector + 1] << 8);
 }
 
-static u8 _6502_ServicePendingInterrupts(_6502_Context_t *pContext)
+/* Polls the interrupt inputs and remembers what follows the instruction.
+ * The NMI is edge-triggered and independent of I (AHRM 3.4): each latched
+ * edge is serviced once, even inside a running NMI handler, so a VBI can
+ * interrupt a long DLI and a handler that exits without RTI does not block
+ * later NMIs. The IRQ line is level-triggered: it stays asserted until
+ * POKEY's pending status is cleared, so the handler cannot re-enter while I
+ * is set and runs again after RTI if the source was not acknowledged. */
+static void _6502_PollInterrupts(_6502_Context_t *pContext, u8 cIrqDisabled)
 {
-	/* The NMI is edge-triggered and independent of I (AHRM 3.4): each latched
-	   edge is serviced once, even inside a running NMI handler, so a VBI can
-	   interrupt a long DLI and a handler that exits without RTI does not
-	   block later NMIs. */
-	if(pContext->cNmiPendingFlag)
+	if(pContext->cNmiDetectedFlag)
 	{
 		pContext->cNmiPendingFlag = 0;
-		_6502_ServiceInterrupt(pContext, 0xfffa, 0, CPU.pc);
-		pContext->llCycleCounter += 7;
-		return 1;
+		pContext->sNextInterruptVector = NMI_VECTOR;
 	}
-
-	/* The IRQ line is level-triggered: it stays asserted until POKEY's
-	   pending status is cleared, so the handler cannot re-enter while I is
-	   set and runs again after RTI if the source was not acknowledged. */
-	if(pContext->cIrqPendingFlag && !PS.i)
+	else if(pContext->cIrqDetectedFlag && !cIrqDisabled)
 	{
-		_6502_ServiceInterrupt(pContext, 0xfffe, 0, CPU.pc);
-		pContext->llCycleCounter += 7;
-		return 1;
+		pContext->sNextInterruptVector = IRQ_VECTOR;
 	}
-
-	return 0;
 }
 
 static void _6502_SetPs(_6502_Context_t *pContext, u8 cPs)
@@ -1108,62 +1116,291 @@ void _6502_Reset(_6502_Context_t *pContext)
 	/* Reset sets I but leaves D alone on the NMOS 6502 (AHRM 3.1). */
 	PS.i = 1;
 	PS.b = 0;
+	pContext->ePending = CPU_PENDING_NONE;
+	pContext->sNextInterruptVector = 0;
+	pContext->llHaltEndCycle = 0;
 	pContext->cNmiPendingFlag = 0;
+	pContext->cNmiDetectedFlag = 0;
 	pContext->cHaltedFlag = 0;
 	CPU.pc = RAM[0xfffc] | (RAM[0xfffd] << 8);
 
 	pContext->llCycleCounter += 7;
 }
 
-void _6502_Execute(_6502_Context_t *pContext)
+/* Branch opcodes are %ffv10000: ff selects the flag, v the value it must have. */
+static u8 _6502_IsBranchTaken(_6502_Context_t *pContext, u8 cCode)
 {
-	u8 cCode;
+	u8 cFlag;
 
-	/* A KIL opcode jams the CPU: no fetches and no interrupts until reset (AHRM 3.5). */
-	if(pContext->cHaltedFlag)
+	switch(cCode >> 6)
 	{
-		pContext->llCycleCounter++;
-		return;
+	case 0:
+		cFlag = PS.n;
+		break;
+
+	case 1:
+		cFlag = PS.v;
+		break;
+
+	case 2:
+		cFlag = PS.c;
+		break;
+
+	default:
+		cFlag = PS.z;
 	}
 
-	if(pContext->llCycleCounter < pContext->llStallCycleCounter)
+	return (cFlag != 0) == ((cCode & 0x20) != 0);
+}
+
+/* Decodes the instruction at PC and reserves its cycles. PC keeps pointing at
+ * the opcode until the instruction completes. */
+static void _6502_BeginInstruction(_6502_Context_t *pContext)
+{
+	u16 sPc = CPU.pc;
+	u8 cCode = RAM[CPU.pc++];
+	const _6502_CodeTableEntry_t *pEntry = &m_a6502CodeTable[cCode];
+	u8 cCycles = pEntry->cCycles;
+
+	if(cCode == OPCODE_BRK)
 	{
-		pContext->llCycleCounter++;
+		/* BRK is not maskable by I; it vectors like an IRQ with B=1 and pushes PC+2. */
+		CPU.pc = sPc;
+		_6502_BeginInterrupt(pContext, IRQ_VECTOR, 1, sPc + 2);
 		return;
 	}
-
-	if(_6502_ServicePendingInterrupts(pContext))
-	{
-		return;
-	}
-
-	cCode = RAM[CPU.pc++];
 
 	pContext->AccessFunction = NULL;
 	pContext->cPageCrossed = 0;
-	pContext->cCurrentInstructionCycles = m_a6502CodeTable[cCode].cCycles;
-	m_a6502AddressTypeFunctionList[m_a6502CodeTable[cCode].cAddressType](pContext);
+	pContext->cBranchTaken = 0;
+	pContext->cInterruptPollCycle = 1;
+	m_a6502AddressTypeFunctionList[pEntry->cAddressType](pContext);
 
 	if(pContext->AccessFunction == NULL)
 	{
 		pContext->AccessFunction = pContext->pAccessFunctionList[pContext->sAccessAddress];
 	}
 
-	m_a6502OpcodeFunctionList[m_a6502CodeTable[cCode].cOpcodeId](pContext);
+	if(pEntry->cAddressType == AT_RELATIVE)
+	{
+		if(_6502_IsBranchTaken(pContext, cCode))
+		{
+			u16 sTarget = CPU.pc + _6502_Signed8(RAM[pContext->sAccessAddress]);
 
-	pContext->llCycleCounter += m_a6502CodeTable[cCode].cCycles;
+			pContext->cBranchTaken = 1;
+			cCycles++;
+			if((sTarget & 0xff00) != (CPU.pc & 0xff00))
+			{
+				cCycles++;
+			}
+			else
+			{
+				/* A taken branch does not poll during its extra cycle, so
+				 * the next instruction still runs. */
+				pContext->cInterruptPollCycle = 2;
+			}
+		}
+	}
+	/* Indexed reads need another cycle when the index crosses a page; stores
+	 * and read-modify-write instructions always take it (AHRM 3.5). */
+	else if(pContext->cPageCrossed &&
+			pEntry->cCycles == (pEntry->cAddressType == AT_INDIRECT_INDEXED ? 5 : 4))
+	{
+		cCycles++;
+	}
+
+	pContext->ePending = CPU_PENDING_INSTRUCTION;
+	pContext->cOpcode = cCode;
+	pContext->sNextPc = CPU.pc;
+	CPU.pc = sPc;
+	pContext->llCycleCounter += cCycles;
+}
+
+static void _6502_Begin(_6502_Context_t *pContext)
+{
+	u16 sVector = pContext->sNextInterruptVector;
+
+	pContext->sNextInterruptVector = 0;
+
+	if(sVector != 0)
+	{
+		_6502_BeginInterrupt(pContext, sVector, 0, CPU.pc);
+	}
+	else
+	{
+		_6502_BeginInstruction(pContext);
+	}
+}
+
+static void _6502_Complete(_6502_Context_t *pContext)
+{
+	_6502_Pending_t ePending = pContext->ePending;
+
+	pContext->ePending = CPU_PENDING_NONE;
+
+	if(ePending == CPU_PENDING_INTERRUPT)
+	{
+		_6502_CompleteInterrupt(pContext);
+		return;
+	}
+
+	CPU.pc = pContext->sNextPc;
+	m_a6502OpcodeFunctionList[m_a6502CodeTable[pContext->cOpcode].cOpcodeId](pContext);
+}
+
+static void _6502_BusCycle(_6502_Context_t *pContext, u64 llCycle)
+{
+	u64 llCyclesLeft;
+
+	/* A KIL opcode jams the CPU: no fetches and no interrupts until reset (AHRM 3.5). */
+	if(pContext->cHaltedFlag)
+	{
+		pContext->llCycleCounter = MAX(pContext->llCycleCounter, llCycle + 1);
+		return;
+	}
+
+	if(pContext->ePending == CPU_PENDING_NONE)
+	{
+		if(pContext->llCycleCounter > llCycle)
+		{
+			return;
+		}
+		pContext->llCycleCounter = llCycle;
+	}
+
+	if(llCycle >= pContext->llHaltStartCycle && llCycle < pContext->llHaltEndCycle)
+	{
+		pContext->llCycleCounter++;
+		return;
+	}
+
+	if(pContext->ePending == CPU_PENDING_NONE)
+	{
+		_6502_Begin(pContext);
+	}
+
+	llCyclesLeft = pContext->llCycleCounter - llCycle;
+
+	if(pContext->ePending == CPU_PENDING_INTERRUPT)
+	{
+		/* The entry sequence does not poll for interrupts, so the first
+		 * handler instruction always runs. An NMI that was detected before
+		 * the vector is chosen takes the sequence over, one that arrives in
+		 * that same cycle is lost (AHRM 3.4, 4.8). */
+		if(llCyclesLeft == 3)
+		{
+			if(pContext->cNmiDetectedFlag)
+			{
+				pContext->sInterruptVector = NMI_VECTOR;
+			}
+			pContext->cNmiPendingFlag = 0;
+		}
+	}
+	else if(llCyclesLeft == pContext->cInterruptPollCycle)
+	{
+		/* Polled before the instruction changes P, so CLI, SEI and PLP take
+		 * effect one instruction later. RTI has already pulled P by then
+		 * (AHRM 3.4). */
+		_6502_PollInterrupts(
+			pContext,
+			pContext->cOpcode == OPCODE_RTI
+				? RAM[0x100 + (u8)(CPU.sp + 1)] & FLAG_I
+				: PS.i);
+	}
+
+	if(llCyclesLeft == 1)
+	{
+		_6502_Complete(pContext);
+	}
+}
+
+/* One machine cycle; cDmaFlag tells that ANTIC has the bus. The interrupt
+ * inputs are watched in every cycle, so an NMI that arrives while DMA or
+ * WSYNC stretches the last cycle of an instruction is taken right after it
+ * (AHRM 4.9). */
+/* Reads an address the way the CPU does, for the other bus masters. */
+u8 _6502_Read(_6502_Context_t *pContext, u16 sAddress)
+{
+	u16 sAccessAddress = pContext->sAccessAddress;
+	u8 cValue;
+
+	pContext->sAccessAddress = sAddress;
+	cValue = *pContext->pAccessFunctionList[sAddress](pContext, NULL);
+	pContext->sAccessAddress = sAccessAddress;
+
+	return cValue;
+}
+
+/* The byte on the CPU's bus in a cycle that has not been clocked yet: the
+ * instruction's own bytes, then the byte it accesses. Stack and dummy accesses
+ * are not told apart. */
+u8 _6502_BusByte(_6502_Context_t *pContext, u64 llCycle)
+{
+	u64 llCyclesLeft = pContext->llCycleCounter - llCycle;
+
+	if(pContext->ePending != CPU_PENDING_INSTRUCTION)
+	{
+		return RAM[CPU.pc];
+	}
+	if(pContext->sNextPc == (u16)(CPU.pc + 1))
+	{
+		return RAM[pContext->sNextPc];
+	}
+	if(llCyclesLeft == 1)
+	{
+		return _6502_Read(pContext, pContext->sAccessAddress);
+	}
+	return RAM[(u16)(llCyclesLeft == 2 ? pContext->sNextPc - 1 : CPU.pc + 1)];
+}
+
+void _6502_Clock(_6502_Context_t *pContext, u64 llCycle, u8 cDmaFlag)
+{
+	if(!cDmaFlag)
+	{
+		_6502_BusCycle(pContext, llCycle);
+	}
+
+	pContext->cNmiDetectedFlag = pContext->cNmiPendingFlag;
+	pContext->cIrqDetectedFlag = pContext->cIrqPendingFlag;
+}
+
+/* Runs one instruction or interrupt sequence at once, without the beam clock. */
+void _6502_Execute(_6502_Context_t *pContext)
+{
+	if(pContext->cHaltedFlag)
+	{
+		pContext->llCycleCounter++;
+		return;
+	}
+
+	if(pContext->ePending == CPU_PENDING_NONE)
+	{
+		if(pContext->sNextInterruptVector == 0)
+		{
+			pContext->cNmiDetectedFlag = pContext->cNmiPendingFlag;
+			pContext->cIrqDetectedFlag = pContext->cIrqPendingFlag;
+			_6502_PollInterrupts(pContext, PS.i);
+		}
+		_6502_Begin(pContext);
+	}
+
+	_6502_Complete(pContext);
 }
 
 u64 _6502_Run(_6502_Context_t *pContext, u64 llCycles)
 {
 	while(pContext->llCycleCounter < llCycles)
 	{
+		/* The event function draws whole scan lines and clocks the CPU with
+		 * them; instructions run here only when no event is due. */
 		if(pContext->llCycleCounter >= pContext->llIoCycleTimedEventCycle)
 		{
 			pContext->IoCycleTimedEventFunction(pContext);
 		}
-
-		_6502_Execute(pContext);
+		else
+		{
+			_6502_Execute(pContext);
+		}
 	}
 
 	return pContext->llCycleCounter;
@@ -1181,10 +1418,6 @@ void _6502_LDA(_6502_Context_t *pContext)
 
 	PS.z = !CPU.a;
 	PS.n = CPU.a & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_LDX(_6502_Context_t *pContext)
@@ -1193,10 +1426,6 @@ void _6502_LDX(_6502_Context_t *pContext)
 
 	PS.z = !CPU.x;
 	PS.n = CPU.x & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_LDY(_6502_Context_t *pContext)
@@ -1205,10 +1434,6 @@ void _6502_LDY(_6502_Context_t *pContext)
 
 	PS.z = !CPU.y;
 	PS.n = CPU.y & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_STA(_6502_Context_t *pContext)
@@ -1269,12 +1494,6 @@ void _6502_TYA(_6502_Context_t *pContext)
 
 	PS.z = !CPU.a;
 	PS.n = CPU.a & 0x80;
-}
-
-/* Signed value of a byte (two's complement), independent of the char signedness. */
-static int _6502_Signed8(u8 cValue)
-{
-	return (cValue & 0x80) ? (int)cValue - 0x100 : (int)cValue;
 }
 
 static void _6502_AdcValue(_6502_Context_t *pContext, u8 cValue)
@@ -1374,10 +1593,6 @@ static void _6502_SbcValue(_6502_Context_t *pContext, u8 cValue)
 void _6502_ADC(_6502_Context_t *pContext)
 {
 	_6502_AdcValue(pContext, *READ_ACCESS);
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_AND(_6502_Context_t *pContext)
@@ -1386,10 +1601,6 @@ void _6502_AND(_6502_Context_t *pContext)
 
 	PS.z = !CPU.a;
 	PS.n = CPU.a & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_EOR(_6502_Context_t *pContext)
@@ -1398,10 +1609,6 @@ void _6502_EOR(_6502_Context_t *pContext)
 
 	PS.z = !CPU.a;
 	PS.n = CPU.a & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_ORA(_6502_Context_t *pContext)
@@ -1410,19 +1617,11 @@ void _6502_ORA(_6502_Context_t *pContext)
 
 	PS.z = !CPU.a;
 	PS.n = CPU.a & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_SBC(_6502_Context_t *pContext)
 {
 	_6502_SbcValue(pContext, *READ_ACCESS);
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 /* Read-modify-write opcodes take flags (and the ALU input of the merged
@@ -1560,10 +1759,6 @@ void _6502_CMP(_6502_Context_t *pContext)
 	PS.z = (CPU.a == cValue);
 	PS.n = (CPU.a - cValue) & 0x80;
 	PS.c = (CPU.a >= cValue);
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_CPX(_6502_Context_t *pContext)
@@ -1584,122 +1779,18 @@ void _6502_CPY(_6502_Context_t *pContext)
 	PS.c = (CPU.y >= cValue);
 }
 
-void _6502_BCC(_6502_Context_t *pContext)
+void _6502_Branch(_6502_Context_t *pContext)
 {
-	if(!PS.c)
+	if(pContext->cBranchTaken)
 	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
-	}
-}
-
-void _6502_BCS(_6502_Context_t *pContext)
-{
-	if(PS.c)
-	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
-	}
-}
-
-void _6502_BEQ(_6502_Context_t *pContext)
-{
-	if(PS.z)
-	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
-	}
-}
-
-void _6502_BMI(_6502_Context_t *pContext)
-{
-	if(PS.n)
-	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
-	}
-}
-
-void _6502_BNE(_6502_Context_t *pContext)
-{
-	if(!PS.z)
-	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
-	}
-}
-
-void _6502_BPL(_6502_Context_t *pContext)
-{
-	if(!PS.n)
-	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
-	}
-}
-
-void _6502_BVC(_6502_Context_t *pContext)
-{
-	if(!PS.v)
-	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
-	}
-}
-
-void _6502_BVS(_6502_Context_t *pContext)
-{
-	if(PS.v)
-	{
-		u16 sOldPc = CPU.pc;
-		CPU.pc += (s8)*READ_ACCESS;
-		pContext->llCycleCounter++;
-		if((sOldPc & 0xff00) != (CPU.pc & 0xff00))
-		{
-			pContext->llCycleCounter++;
-		}
+		CPU.pc += _6502_Signed8(*READ_ACCESS);
 	}
 }
 
 void _6502_BRK(_6502_Context_t *pContext)
 {
-	/* BRK is not maskable by I; it always vectors like IRQ with B=1 and pushes PC+2. */
-	_6502_ServiceInterrupt(pContext, 0xfffe, 1, CPU.pc + 1);
+	/* Runs as an interrupt sequence, see _6502_BeginInstruction. */
+	(void)pContext;
 }
 
 void _6502_JMP(_6502_Context_t *pContext)
@@ -1832,10 +1923,6 @@ void _6502_LAX(_6502_Context_t *pContext)
 
 	PS.z = !CPU.a;
 	PS.n = CPU.a & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_SLO(_6502_Context_t *pContext)
@@ -1877,10 +1964,6 @@ void _6502_DOP(_6502_Context_t *pContext)
 void _6502_TOP(_6502_Context_t *pContext)
 {
 	READ_ACCESS;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 void _6502_ASR(_6502_Context_t *pContext)
@@ -2048,10 +2131,6 @@ void _6502_LAS(_6502_Context_t *pContext)
 
 	PS.z = !CPU.a;
 	PS.n = CPU.a & 0x80;
-	if(pContext->cPageCrossed)
-	{
-		pContext->llCycleCounter++;
-	}
 }
 
 /* SHA/SHX/SHY/TAS store (value AND (base address high byte + 1)), where the

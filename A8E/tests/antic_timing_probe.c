@@ -66,7 +66,7 @@ static void ProbeMachine_ResetTiming(ProbeMachine_t *pMachine)
 	IoData_t *pIoData = pMachine->pIoData;
 
 	pContext->llCycleCounter = 0;
-	pContext->llStallCycleCounter = 0;
+	pContext->ePending = CPU_PENDING_NONE;
 	pContext->cNmiPendingFlag = 0;
 	pContext->cIrqPendingFlag = 0;
 
@@ -77,9 +77,7 @@ static void ProbeMachine_ResetTiming(ProbeMachine_t *pMachine)
 	pIoData->llSerialOutputNeedDataCycle = CYCLE_NEVER;
 	pIoData->llSerialOutputTransmissionDoneCycle = CYCLE_NEVER;
 	pIoData->llSerialInputDataReadyCycle = CYCLE_NEVER;
-	pIoData->llTimer1Cycle = CYCLE_NEVER;
-	pIoData->llTimer2Cycle = CYCLE_NEVER;
-	pIoData->llTimer4Cycle = CYCLE_NEVER;
+	pIoData->llPokeyTimerCycle = CYCLE_NEVER;
 	pIoData->bInDrawLine = 0;
 	pIoData->cNmienEnabledByCycle7 = 0;
 	pIoData->cNmienEnabledByCycle8 = 0;
@@ -87,7 +85,6 @@ static void ProbeMachine_ResetTiming(ProbeMachine_t *pMachine)
 	pIoData->cCurrentDisplayListCommand = 0;
 	pIoData->lNextDisplayListLine = 8;
 	pIoData->sDisplayListAddress = 0;
-	pIoData->sRowDisplayMemoryAddress = 0;
 	pIoData->sDisplayMemoryAddress = 0;
 	pIoData->bFirstRowScanline = 0;
 
@@ -98,7 +95,6 @@ static void ProbeMachine_ResetTiming(ProbeMachine_t *pMachine)
 	pIoData->bModeLineExitDli = 0;
 	pIoData->bModeLineEndsThisLine = 0;
 
-	pIoData->tDrawLineData.cPlayfieldDmaStealCount = 0;
 	pIoData->tDrawLineData.cRefreshDmaPending = 0;
 	pIoData->tDrawLineData.cDisplayListInstructionDmaPending = 0;
 	pIoData->tDrawLineData.cDisplayListAddressDmaRemaining = 0;
@@ -741,6 +737,7 @@ static void ProbeMachine_FetchInstruction(ProbeMachine_t *pMachine, u8 cPrevious
 	pIoData->lNextDisplayListLine = 100;
 	pIoData->sDisplayListAddress = 0x0600;
 	pIoData->llDisplayListFetchCycle = 0x2000;
+	pIoData->tDrawLineData.bDisplayListDma = 1;
 	AtariIoFetchLine(pContext);
 }
 
@@ -870,6 +867,244 @@ static int TestIrBit6ClearedAcrossVbl(void)
 	return 1;
 }
 
+#define NMI_HANDLER 0x3000
+#define IRQ_HANDLER 0x3100
+
+/* Loads a program at $2000 whose first instruction starts on lStartCycle of a
+ * line without DMA. The vectors point to NMI_HANDLER and IRQ_HANDLER, both
+ * full of NOPs. */
+static void PrepareProgram(ProbeMachine_t *pMachine, const u8 *pBytes, u32 lLength, u32 lStartCycle)
+{
+	_6502_Context_t *pContext = pMachine->pContext;
+	IoData_t *pIoData = pMachine->pIoData;
+
+	ProbeMachine_ResetTiming(pMachine);
+	memset(&pContext->pMemory[0x2000], 0xea, 0x100);
+	memset(&pContext->pMemory[NMI_HANDLER], 0xea, 0x10);
+	memset(&pContext->pMemory[IRQ_HANDLER], 0xea, 0x10);
+	memcpy(&pContext->pMemory[0x2000], pBytes, lLength);
+	pContext->pMemory[0xfffa] = NMI_HANDLER & 0xff;
+	pContext->pMemory[0xfffb] = NMI_HANDLER >> 8;
+	pContext->pMemory[0xfffe] = IRQ_HANDLER & 0xff;
+	pContext->pMemory[0xffff] = IRQ_HANDLER >> 8;
+	pContext->tCpu.pc = 0x2000;
+	pContext->tCpu.sp = 0xff;
+	memset(&pContext->tCpu.ps, 0, sizeof(pContext->tCpu.ps));
+
+	pIoData->bInDrawLine = 1;
+	pIoData->llDisplayListFetchCycle = 0;
+	pIoData->llCycle = lStartCycle;
+	pContext->llCycleCounter = lStartCycle;
+	AtariIoCycleTimedEventUpdate(pContext);
+}
+
+/* Arms a DLI on the prepared line; the NMI line drops on cycle 8. */
+static void ArmDli(ProbeMachine_t *pMachine)
+{
+	_6502_Context_t *pContext = pMachine->pContext;
+	IoData_t *pIoData = pMachine->pIoData;
+
+	pContext->pShadowMemory[IO_NMIEN] = NMI_DLI;
+	pIoData->cNmienEnabledByCycle7 = NMI_DLI;
+	pIoData->cNmienEnabledByCycle8 = NMI_DLI;
+	pIoData->llDliCycle = 7;
+	AtariIoCycleTimedEventUpdate(pContext);
+}
+
+/* Steps the beam until PC reaches sPc and returns the cycle after that. */
+static u64 RunUntilPc(ProbeMachine_t *pMachine, u16 sPc)
+{
+	while(pMachine->pContext->tCpu.pc != sPc && pMachine->pIoData->llCycle < 100)
+	{
+		AtariIoTimingProbeStepClock(pMachine->pContext);
+	}
+
+	return pMachine->pContext->tCpu.pc == sPc ? pMachine->pContext->llCycleCounter : 0;
+}
+
+static int TestNmiEntryCycle(void)
+{
+	/* AHRM 4.8: the NMI drops on cycle 8, the entry sequence starts on cycle
+	 * 10 at the earliest and the handler on cycle 17. */
+	static const u8 aNops[1] = {0xea};
+	static const u8 aEnableDli[] = {0x8d, 0x0e, 0xd4}; /* STA NMIEN */
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	u64 llCycle;
+
+	REQUIRE(tMachine.pContext != NULL, "machine open failed");
+
+	/* NOPs on even cycles: the one on 8/9 is the last. */
+	PrepareProgram(&tMachine, aNops, sizeof(aNops), 0);
+	ArmDli(&tMachine);
+	llCycle = RunUntilPc(&tMachine, NMI_HANDLER);
+	REQUIRE(llCycle == 17, "NMI handler started on cycle %llu instead of 17", llCycle);
+
+	/* A NOP ending on cycle 8 has already polled, so one more runs. */
+	PrepareProgram(&tMachine, aNops, sizeof(aNops), 1);
+	ArmDli(&tMachine);
+	llCycle = RunUntilPc(&tMachine, NMI_HANDLER);
+	REQUIRE(llCycle == 18, "NMI handler started on cycle %llu instead of 18", llCycle);
+
+	/* Enabling the DLI on exactly cycle 7 delays the NMI by one cycle. */
+	PrepareProgram(&tMachine, aEnableDli, sizeof(aEnableDli), 4);
+	tMachine.pContext->tCpu.a = NMI_DLI;
+	tMachine.pIoData->llDliCycle = 7;
+	AtariIoCycleTimedEventUpdate(tMachine.pContext);
+	llCycle = RunUntilPc(&tMachine, NMI_HANDLER);
+	REQUIRE(llCycle == 19, "NMI enabled on cycle 7: handler started on cycle %llu instead of 19", llCycle);
+
+	/* Disabling it on cycle 8 still suppresses the NMI. */
+	PrepareProgram(&tMachine, aEnableDli, sizeof(aEnableDli), 5);
+	tMachine.pContext->tCpu.a = 0x00;
+	ArmDli(&tMachine);
+	llCycle = RunUntilPc(&tMachine, NMI_HANDLER);
+	REQUIRE(llCycle == 0, "NMI disabled on cycle 8 was taken on cycle %llu", llCycle);
+
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+static int TestNmiDuringInterruptEntry(void)
+{
+	/* AHRM 3.4, 4.8: an IRQ or BRK entry that starts on cycle 4 loses the
+	 * NMI of cycle 8; one that starts on 5-9 jumps to the NMI handler. */
+	static const u8 aBrk[] = {0x00};
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+	u32 lStart;
+
+	REQUIRE(pContext != NULL, "machine open failed");
+
+	for(lStart = 3; lStart <= 9; lStart++)
+	{
+		u16 sHandler = lStart >= 5 ? NMI_HANDLER : IRQ_HANDLER;
+		u64 llCycle;
+
+		PrepareProgram(&tMachine, aBrk, sizeof(aBrk), lStart);
+		ArmDli(&tMachine);
+		llCycle = RunUntilPc(&tMachine, sHandler);
+		REQUIRE(llCycle == lStart + 7, "BRK on cycle %lu entered $%04X on cycle %llu instead of %lu",
+				lStart, sHandler, llCycle, lStart + 7);
+		/* BRK pushes PC+2 and B=1 either way. */
+		REQUIRE(pContext->pMemory[0x01fe] == 0x02, "BRK on cycle %lu pushed PCL $%02X", lStart, pContext->pMemory[0x01fe]);
+		REQUIRE((pContext->pMemory[0x01fd] & 0x10) != 0, "BRK on cycle %lu pushed B=0", lStart);
+
+		/* The first handler instruction always runs. Only the NMI that came
+		 * after the vector was chosen (start on 3) is still outstanding. */
+		llCycle = RunUntilPc(&tMachine, sHandler + 1);
+		REQUIRE(llCycle == lStart + 9, "handler after BRK on cycle %lu continued on cycle %llu", lStart, llCycle);
+		if(lStart != 3)
+		{
+			REQUIRE(RunUntilPc(&tMachine, sHandler + 2) == lStart + 11,
+					"the NMI was taken twice after BRK on cycle %lu", lStart);
+		}
+		else
+		{
+			REQUIRE(RunUntilPc(&tMachine, NMI_HANDLER) == lStart + 16,
+					"the NMI was not taken after BRK on cycle %lu", lStart);
+		}
+	}
+
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+static int TestIrqPolling(void)
+{
+	/* AHRM 3.4: CLI, SEI and PLP change I after the interrupt poll, so they
+	 * act one instruction late; RTI acts at once. A taken branch that stays
+	 * on its page does not poll in its extra cycle. */
+	static const u8 aCli[] = {0x58};
+	static const u8 aSei[] = {0x78};
+	static const u8 aRti[] = {0x40};
+	static const u8 aBranch[] = {0xd0, 0x00}; /* BNE +0 */
+	static const u8 aNop[] = {0xea};
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+	u64 llCycle;
+
+	REQUIRE(pContext != NULL, "machine open failed");
+
+	PrepareProgram(&tMachine, aCli, sizeof(aCli), 60);
+	pContext->tCpu.ps.i = 1;
+	pContext->cIrqPendingFlag = 1;
+	llCycle = RunUntilPc(&tMachine, IRQ_HANDLER);
+	REQUIRE(llCycle == 71, "CLI + NOP: IRQ handler started on cycle %llu instead of 71", llCycle);
+
+	/* The IRQ arrives during SEI and is still taken after it, with I=1 pushed. */
+	PrepareProgram(&tMachine, aSei, sizeof(aSei), 60);
+	pContext->cIrqPendingFlag = 1;
+	llCycle = RunUntilPc(&tMachine, IRQ_HANDLER);
+	REQUIRE(llCycle == 69, "SEI: IRQ handler started on cycle %llu instead of 69", llCycle);
+	REQUIRE((pContext->pMemory[0x01fd] & 0x04) != 0, "SEI: IRQ pushed I=0");
+
+	PrepareProgram(&tMachine, aRti, sizeof(aRti), 60);
+	pContext->tCpu.sp = 0xfc;
+	pContext->pMemory[0x01fd] = 0x00;
+	pContext->pMemory[0x01fe] = 0x80;
+	pContext->pMemory[0x01ff] = 0x20;
+	pContext->tCpu.ps.i = 1;
+	pContext->cIrqPendingFlag = 1;
+	llCycle = RunUntilPc(&tMachine, IRQ_HANDLER);
+	REQUIRE(llCycle == 73, "RTI: IRQ handler started on cycle %llu instead of 73", llCycle);
+	REQUIRE(pContext->pMemory[0x01fe] == 0x80, "RTI: an instruction ran before the IRQ");
+
+	/* The IRQ drops in the first cycle of the instruction: soon enough for a
+	 * NOP, too late for a taken branch, which lets one more NOP run. */
+	PrepareProgram(&tMachine, aNop, sizeof(aNop), 60);
+	AtariIoTimingProbeStepClock(pContext);
+	pContext->cIrqPendingFlag = pContext->cIrqDetectedFlag = 1;
+	llCycle = RunUntilPc(&tMachine, IRQ_HANDLER);
+	REQUIRE(llCycle == 69, "NOP: IRQ handler started on cycle %llu instead of 69", llCycle);
+
+	PrepareProgram(&tMachine, aBranch, sizeof(aBranch), 60);
+	AtariIoTimingProbeStepClock(pContext);
+	pContext->cIrqPendingFlag = 1;
+	llCycle = RunUntilPc(&tMachine, IRQ_HANDLER);
+	REQUIRE(llCycle == 72, "BNE: IRQ handler started on cycle %llu instead of 72", llCycle);
+
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+static int TestRegisterAccessLandsOnTheLastCycle(void)
+{
+	/* LDA VCOUNT reads on its fourth cycle: VCOUNT advances on cycle 111. */
+	static const u8 aLoad[] = {0xad, 0x0b, 0xd4};
+	static const u8 aStore[] = {0x8d, 0x09, 0xd4}; /* STA CHBASE */
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+
+	REQUIRE(pContext != NULL, "machine open failed");
+
+	PrepareProgram(&tMachine, aLoad, sizeof(aLoad), 107);
+	tMachine.pIoData->tVideoData.lCurrentDisplayLine = 21;
+	pContext->pMemory[IO_VCOUNT] = 10;
+	while(pContext->tCpu.pc == 0x2000)
+	{
+		AtariIoTimingProbeStepClock(pContext);
+	}
+	REQUIRE(pContext->tCpu.a == 10, "LDA VCOUNT reading on cycle 110 saw %u", pContext->tCpu.a);
+
+	PrepareProgram(&tMachine, aLoad, sizeof(aLoad), 108);
+	tMachine.pIoData->tVideoData.lCurrentDisplayLine = 21;
+	pContext->pMemory[IO_VCOUNT] = 10;
+	while(pContext->tCpu.pc == 0x2000)
+	{
+		AtariIoTimingProbeStepClock(pContext);
+	}
+	REQUIRE(pContext->tCpu.a == 11, "LDA VCOUNT reading on cycle 111 saw %u", pContext->tCpu.a);
+
+	PrepareProgram(&tMachine, aStore, sizeof(aStore), 60);
+	RunUntilPc(&tMachine, 0x2003);
+	REQUIRE(tMachine.pIoData->llChbasePendingCycle == 65,
+			"STA CHBASE writing on cycle 63 takes effect on %llu instead of 65",
+			tMachine.pIoData->llChbasePendingCycle);
+
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
 int main(int argc, char *argv[])
 {
 	int lPassed = 1;
@@ -895,6 +1130,10 @@ int main(int argc, char *argv[])
 	lPassed &= TestJumpIsOneBlankLine();
 	lPassed &= TestJumpAddressWrapsWithin1K();
 	lPassed &= TestIrBit6ClearedAcrossVbl();
+	lPassed &= TestNmiEntryCycle();
+	lPassed &= TestNmiDuringInterruptEntry();
+	lPassed &= TestIrqPolling();
+	lPassed &= TestRegisterAccessLandsOnTheLastCycle();
 
 	SDL_Quit();
 

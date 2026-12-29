@@ -114,7 +114,6 @@ function loadAppHarness() {
         accessMode: 0,
         pageCrossed: 0,
         cycleCounter: 0,
-        stallCycleCounter: 0,
         ioCycleTimedEventCycle: Infinity,
         ioCycleTimedEventFunction: null,
         irqPending: 0,
@@ -152,7 +151,10 @@ function loadAppHarness() {
     nmi: function () {},
     irq: function () {},
     stall: function () {},
-    executeOne: function () {},
+    exportExecutionState: function () {
+      return {};
+    },
+    importExecutionState: function () {},
   };
   context.A8EPalette = {};
   context.A8EHw = {
@@ -168,7 +170,6 @@ function loadAppHarness() {
           const lineCount = cfg.LINES_PER_SCREEN_PAL;
           return {
             pixels: new Uint8Array(cfg.PIXELS_PER_LINE * lineCount),
-            priority: new Uint8Array(cfg.PIXELS_PER_LINE * lineCount),
             playfieldScratchWidth: scratchWidth,
             playfieldScratchPixels: new Uint8Array(scratchWidth * lineCount),
             playfieldScratchPriority: new Uint8Array(scratchWidth * lineCount),
@@ -224,23 +225,19 @@ function loadAppHarness() {
             serialOutputNeedDataCycle: Infinity,
             serialOutputTransmissionDoneCycle: Infinity,
             serialInputDataReadyCycle: Infinity,
-            timer1Cycle: Infinity,
-            timer2Cycle: Infinity,
-            timer4Cycle: Infinity,
+            pokeyTimerCycle: Infinity,
             valuePortA: 0,
             valuePortB: 0,
             sioBuffer: new Uint8Array(16),
             sioOutIndex: 0,
-            sioOutPhase: 0,
-            sioDataIndex: 0,
+            sioDataPhase: false,
             sioPendingDevice: 0,
             sioPendingCmd: 0,
             sioPendingSector: 0,
             sioPendingBytes: 0,
             sioInIndex: 0,
             sioInSize: 0,
-            pokeyLfsr17: 0,
-            pokeyLfsr17LastCycle: 0,
+            pokey: { channels: [], highPass: [] },
             pokeyPotValues: new Uint8Array([229, 229, 229, 229, 229, 229, 229, 229]),
             pokeyPotLatched: new Uint8Array(8),
             pokeyPotScanLastCycle: 0,
@@ -260,7 +257,6 @@ function loadAppHarness() {
               bytesPerLine: 0,
               destIndex: 0,
             },
-            keyPressCounter: 0,
             optionOnStart: false,
             sioTurbo: true,
             deviceSlots: new Int16Array(8),
@@ -407,11 +403,15 @@ function loadAppHarness() {
       };
     },
   };
+  context.A8EPlayfield = {
+    isHiresMode: function () {
+      return false;
+    },
+  };
   context.A8EGtia = {
     createApi: function () {
       return {
-        drawPlayerMissilesClock: function () {},
-        drawPlayerMissiles: function () {},
+        drawCycle: function () {},
       };
     },
   };
@@ -567,7 +567,6 @@ function makeDecodedSnapshot(frameCycleAccum, cycleCounter) {
       frameCycleAccum: frameCycleAccum,
       video: {
         pixels: new Uint8Array(32),
-        priority: new Uint8Array(32),
         playfieldScratchPixels: new Uint8Array(544),
         playfieldScratchPriority: new Uint8Array(544),
       },

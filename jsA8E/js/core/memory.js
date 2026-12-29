@@ -805,8 +805,7 @@
       const getOptionOnStart = opts.getOptionOnStart;
       const getSioTurbo = opts.getSioTurbo;
       const getTurbo = opts.getTurbo;
-      const pokeyAudioResetState = opts.pokeyAudioResetState;
-      const pokeyAudioSetTurbo = opts.pokeyAudioSetTurbo;
+      const pokey = opts.pokey;
       // Extended memory and the ROM mapping rules live with port B in io.js.
       const createExtendedMemory = opts.createExtendedMemory;
       const basicRomMapped = opts.basicRomMapped;
@@ -1109,7 +1108,6 @@
         machine.ctx.ram.fill(0);
         machine.ctx.sram.fill(0);
         machine.ctx.cycleCounter = 0;
-        machine.ctx.stallCycleCounter = 0;
         machine.ctx.nmiPending = 0;
         machine.ctx.irqPending = 0;
         machine.ctx.ioData = makeIoData(video);
@@ -1128,8 +1126,8 @@
         CPU.reset(machine.ctx);
         if (machine.audioState) {
           const turbo = !!getTurbo();
-          pokeyAudioResetState(machine.audioState);
-          pokeyAudioSetTurbo(machine.audioState, turbo);
+          pokey.resetState(machine.audioState);
+          pokey.setTurbo(machine.audioState, turbo);
           machine.audioTurbo = turbo;
         }
         if (
@@ -1312,6 +1310,40 @@
         target.set(bytes.subarray(0, target.length), 0);
       }
 
+      // Copies a flat state object of numbers, flags and small typed arrays.
+      function exportFields(state) {
+        const out = {};
+        for (const key of Object.keys(state)) {
+          const value = state[key];
+          out[key] = typeof value === "object" ? Array.from(value) : value;
+        }
+        return out;
+      }
+
+      // Restores what exportFields() saved; missing fields become empty.
+      function importFields(state, saved) {
+        const source = saved || {};
+        for (const key of Object.keys(state)) {
+          if (typeof state[key] === "object") {
+            state[key].fill(0);
+            state[key].set(Array.from(source[key] || []).slice(0, state[key].length));
+          } else if (typeof state[key] === "boolean") {
+            state[key] = !!source[key];
+          } else {
+            state[key] = source[key] | 0;
+          }
+        }
+      }
+
+      function copyPokeyState(state) {
+        return Object.assign({}, state, {
+          channels: Array.from(state.channels, function (channel) {
+            return Object.assign({}, channel);
+          }),
+          highPass: Array.from(state.highPass),
+        });
+      }
+
       function cloneIoDataState(io) {
         return {
           video: io && io.video
@@ -1327,26 +1359,22 @@
           serialOutputNeedDataCycle: io.serialOutputNeedDataCycle,
           serialOutputTransmissionDoneCycle: io.serialOutputTransmissionDoneCycle,
           serialInputDataReadyCycle: io.serialInputDataReadyCycle,
-          timer1Cycle: io.timer1Cycle,
-          timer2Cycle: io.timer2Cycle,
-          timer4Cycle: io.timer4Cycle,
+          pokeyTimerCycle: io.pokeyTimerCycle,
           valuePortA: io.valuePortA | 0,
           valuePortB: io.valuePortB | 0,
           outputPortB: io.outputPortB | 0,
           sioBuffer: new Uint8Array(io.sioBuffer || 0),
           sioOutIndex: io.sioOutIndex | 0,
-          sioOutPhase: io.sioOutPhase | 0,
-          sioDataIndex: io.sioDataIndex | 0,
+          sioDataPhase: !!io.sioDataPhase,
           sioPendingDevice: io.sioPendingDevice | 0,
           sioPendingCmd: io.sioPendingCmd | 0,
           sioPendingSector: io.sioPendingSector | 0,
           sioPendingBytes: io.sioPendingBytes | 0,
           sioInIndex: io.sioInIndex | 0,
           sioInSize: io.sioInSize | 0,
+          sioInShifting: !!io.sioInShifting,
           sioInNextCycle: io.sioInNextCycle,
-          pokeyLfsr17: io.pokeyLfsr17 | 0,
-          pokeyLfsr9: io.pokeyLfsr9 | 0,
-          pokeyLfsr17LastCycle: io.pokeyLfsr17LastCycle,
+          pokey: copyPokeyState(io.pokey),
           pokeyPotValues: new Uint8Array(io.pokeyPotValues || 0),
           pokeyPotLatched: new Uint8Array(io.pokeyPotLatched || 0),
           pokeyPotScanLastCycle: io.pokeyPotScanLastCycle,
@@ -1358,7 +1386,6 @@
           currentDisplayListCommand: io.currentDisplayListCommand | 0,
           nextDisplayListLine: io.nextDisplayListLine | 0,
           displayListAddress: io.displayListAddress | 0,
-          rowDisplayMemoryAddress: io.rowDisplayMemoryAddress | 0,
           displayMemoryAddress: io.displayMemoryAddress | 0,
           firstRowScanline: !!io.firstRowScanline,
           modeLineRowCounter: io.modeLineRowCounter | 0,
@@ -1378,33 +1405,12 @@
                 rawValue: io.chbaseTiming.rawValue | 0,
                 activeValue: io.chbaseTiming.activeValue | 0,
                 pendingValue: io.chbaseTiming.pendingValue | 0,
-                pendingClock: io.chbaseTiming.pendingClock | 0,
+                pendingClock: io.chbaseTiming.pendingClock,
                 initialized: !!io.chbaseTiming.initialized,
               }
             : null,
-          drawLine: io.drawLine
-            ? {
-                displayMemoryAddress: io.drawLine.displayMemoryAddress | 0,
-                bytesPerLine: io.drawLine.bytesPerLine | 0,
-                destIndex: io.drawLine.destIndex | 0,
-                playfieldDmaStealCount: io.drawLine.playfieldDmaStealCount | 0,
-                refreshDmaPending: io.drawLine.refreshDmaPending | 0,
-                displayListInstructionDmaPending:
-                  io.drawLine.displayListInstructionDmaPending | 0,
-                displayListAddressDmaRemaining:
-                  io.drawLine.displayListAddressDmaRemaining | 0,
-                playerMissileClockActive: !!io.drawLine.playerMissileClockActive,
-                playerMissileInterleaved: !!io.drawLine.playerMissileInterleaved,
-                pmgFirstVisibleSpan: !!io.drawLine.pmgFirstVisibleSpan,
-                playerPmgShift: new Uint8Array(io.drawLine.playerPmgShift || 0),
-                playerPmgState: new Uint8Array(io.drawLine.playerPmgState || 0),
-                missilePmgShift: new Uint8Array(io.drawLine.missilePmgShift || 0),
-                missilePmgState: new Uint8Array(io.drawLine.missilePmgState || 0),
-                playfieldLineBuffer: new Uint8Array(io.drawLine.playfieldLineBuffer || 0),
-                scheduledPlayfieldDma: new Uint8Array(io.drawLine.scheduledPlayfieldDma || 0),
-              }
-            : null,
-          keyPressCounter: io.keyPressCounter | 0,
+          drawLine: exportFields(io.drawLine),
+          gtiaOutput: exportFields(io.gtiaOutput),
           optionOnStart: !!io.optionOnStart,
           sioTurbo: !!io.sioTurbo,
           extendedMemory: io.extendedMemory
@@ -1432,9 +1438,6 @@
         io.serialOutputNeedDataCycle = state.serialOutputNeedDataCycle;
         io.serialOutputTransmissionDoneCycle = state.serialOutputTransmissionDoneCycle;
         io.serialInputDataReadyCycle = state.serialInputDataReadyCycle;
-        io.timer1Cycle = state.timer1Cycle;
-        io.timer2Cycle = state.timer2Cycle;
-        io.timer4Cycle = state.timer4Cycle;
         io.valuePortA = state.valuePortA | 0;
         io.valuePortB = state.valuePortB | 0;
         // Older snapshots predate ORB; the port B pins (sram, restored
@@ -1445,8 +1448,7 @@
             : machine.ctx.sram[IO_PORTB] & 0xff;
         copyBytesTo(io.sioBuffer, state.sioBuffer);
         io.sioOutIndex = state.sioOutIndex | 0;
-        io.sioOutPhase = state.sioOutPhase | 0;
-        io.sioDataIndex = state.sioDataIndex | 0;
+        io.sioDataPhase = !!state.sioDataPhase;
         io.sioPendingDevice = state.sioPendingDevice | 0;
         io.sioPendingCmd = state.sioPendingCmd | 0;
         io.sioPendingSector = state.sioPendingSector | 0;
@@ -1459,9 +1461,11 @@
         } else if (io.sioInSize > 0) {
           io.sioInNextCycle = io.serialInputDataReadyCycle;
         }
-        if (state.pokeyLfsr9 !== undefined) io.pokeyLfsr9 = state.pokeyLfsr9 | 0;
-        io.pokeyLfsr17 = state.pokeyLfsr17 | 0;
-        io.pokeyLfsr17LastCycle = state.pokeyLfsr17LastCycle;
+        io.sioInShifting = !!state.sioInShifting;
+        if (state.pokey) {
+          io.pokey = copyPokeyState(state.pokey);
+          io.pokeyTimerCycle = state.pokeyTimerCycle;
+        }
         copyBytesTo(io.pokeyPotValues, state.pokeyPotValues);
         copyBytesTo(io.pokeyPotLatched, state.pokeyPotLatched);
         const legacyPokeyPotScanStartCycle =
@@ -1483,7 +1487,6 @@
         io.currentDisplayListCommand = state.currentDisplayListCommand | 0;
         io.nextDisplayListLine = state.nextDisplayListLine | 0;
         io.displayListAddress = state.displayListAddress | 0;
-        io.rowDisplayMemoryAddress = state.rowDisplayMemoryAddress | 0;
         io.displayMemoryAddress = state.displayMemoryAddress | 0;
         io.firstRowScanline = !!state.firstRowScanline;
         // Older snapshots predate the row-counter state; keep defaults then.
@@ -1504,40 +1507,12 @@
           io.chbaseTiming.rawValue = state.chbaseTiming.rawValue | 0;
           io.chbaseTiming.activeValue = state.chbaseTiming.activeValue | 0;
           io.chbaseTiming.pendingValue = state.chbaseTiming.pendingValue | 0;
-          io.chbaseTiming.pendingClock = state.chbaseTiming.pendingClock | 0;
+          io.chbaseTiming.pendingClock = +state.chbaseTiming.pendingClock;
           io.chbaseTiming.initialized = !!state.chbaseTiming.initialized;
         }
-        if (state.drawLine && typeof state.drawLine === "object") {
-          io.drawLine.displayMemoryAddress = state.drawLine.displayMemoryAddress | 0;
-          io.drawLine.bytesPerLine = state.drawLine.bytesPerLine | 0;
-          io.drawLine.destIndex = state.drawLine.destIndex | 0;
-          io.drawLine.playfieldDmaStealCount =
-            state.drawLine.playfieldDmaStealCount | 0;
-          io.drawLine.refreshDmaPending =
-            state.drawLine.refreshDmaPending | 0;
-          io.drawLine.displayListInstructionDmaPending =
-            state.drawLine.displayListInstructionDmaPending | 0;
-          io.drawLine.displayListAddressDmaRemaining =
-            state.drawLine.displayListAddressDmaRemaining | 0;
-          io.drawLine.playerMissileClockActive = !!state.drawLine.playerMissileClockActive;
-          io.drawLine.playerMissileInterleaved = !!state.drawLine.playerMissileInterleaved;
-          io.drawLine.pmgFirstVisibleSpan = !!state.drawLine.pmgFirstVisibleSpan;
-          if (state.drawLine.playerPmgShift) {
-            io.drawLine.playerPmgShift = new Uint8Array(state.drawLine.playerPmgShift);
-          }
-          if (state.drawLine.playerPmgState) {
-            io.drawLine.playerPmgState = new Uint8Array(state.drawLine.playerPmgState);
-          }
-          if (state.drawLine.missilePmgShift) {
-            io.drawLine.missilePmgShift = new Uint8Array(state.drawLine.missilePmgShift);
-          }
-          if (state.drawLine.missilePmgState) {
-            io.drawLine.missilePmgState = new Uint8Array(state.drawLine.missilePmgState);
-          }
-          copyBytesTo(io.drawLine.playfieldLineBuffer, state.drawLine.playfieldLineBuffer);
-          copyBytesTo(io.drawLine.scheduledPlayfieldDma, state.drawLine.scheduledPlayfieldDma);
-        }
-        io.keyPressCounter = state.keyPressCounter | 0;
+        // Older snapshots have other fields here; the rest starts empty.
+        importFields(io.drawLine, state.drawLine);
+        importFields(io.gtiaOutput, state.gtiaOutput);
         io.optionOnStart = !!state.optionOnStart;
         io.sioTurbo = !!state.sioTurbo;
         if (state.extendedMemory && typeof state.extendedMemory === "object") {
@@ -1643,6 +1618,12 @@
         machine.memoryExpansion = machine.ctx.ioData.extendedMemory
           ? machine.ctx.ioData.extendedMemory.profile
           : "none";
+        // Older snapshots predate POKEY's timer state.
+        if (!state.ioData || !state.ioData.pokey) {
+          pokey.restartTimers(machine.ctx, machine.ctx.cycleCounter);
+        }
+        // The snapshot does not know which keys are down now.
+        pokey.releaseAllKeys(machine.ctx);
         cycleTimedEventUpdate(machine.ctx);
       }
 

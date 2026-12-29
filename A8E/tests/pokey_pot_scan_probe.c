@@ -26,6 +26,10 @@ typedef struct
 	} while(0)
 
 #define POKEY_POT_DEFAULT_VALUE 229
+/* Initialization mode ends and the scan starts here. The slow scan counts on
+   the 15 kHz clock, 81 + 114n cycles later (AHRM 5.2, 5.9). */
+#define START_CYCLE 1000
+#define FIRST_COUNT_CYCLE (START_CYCLE + 81)
 
 static ProbeMachine_t ProbeMachine_Open(void)
 {
@@ -57,14 +61,14 @@ static void ProbeMachine_Close(ProbeMachine_t *pMachine)
 	memset(pMachine, 0, sizeof(*pMachine));
 }
 
-static void ProbeMachine_ResetPotState(ProbeMachine_t *pMachine)
+static void ProbeMachine_ResetPotState(ProbeMachine_t *pMachine, u8 cSkctl)
 {
 	_6502_Context_t *pContext = pMachine->pContext;
 	IoData_t *pIoData = pMachine->pIoData;
 	u32 i;
 
-	pContext->llCycleCounter = 0;
-	pContext->llStallCycleCounter = 0;
+	pContext->llCycleCounter = START_CYCLE;
+	pContext->ePending = CPU_PENDING_NONE;
 
 	pIoData->cPotScanActive = 0;
 	pIoData->llPotScanLastCycle = 0;
@@ -78,7 +82,7 @@ static void ProbeMachine_ResetPotState(ProbeMachine_t *pMachine)
 		pContext->pMemory[(IO_AUDF1_POT0 + i) & 0xffff] = 0xff;
 	}
 
-	pContext->pShadowMemory[IO_SKCTL_SKSTAT] = 0x03;
+	Pokey_SKCTL_SKSTAT(pContext, &cSkctl);
 	pContext->pMemory[IO_AUDCTL_ALLPOT] = 0xff;
 }
 
@@ -91,7 +95,7 @@ static int TestSlowScanUsesScanlineRateAndRunsToCompletion(void)
 
 	REQUIRE(pContext != NULL, "machine open failed");
 
-	ProbeMachine_ResetPotState(&tMachine);
+	ProbeMachine_ResetPotState(&tMachine, 0x03);
 	for(i = 0; i < 8; i++)
 	{
 		pIoData->aPotValues[i] = 1;
@@ -99,30 +103,30 @@ static int TestSlowScanUsesScanlineRateAndRunsToCompletion(void)
 
 	Pokey_PotStartScan(pContext);
 
-	pContext->llCycleCounter = CYCLES_PER_LINE - 1;
+	pContext->llCycleCounter = FIRST_COUNT_CYCLE - 1;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pContext->pMemory[IO_AUDF1_POT0] == 0,
-			"POT0 advanced before the first scanline boundary");
+			"POT0 advanced before the first 15 kHz clock");
 	REQUIRE(pContext->pMemory[IO_AUDCTL_ALLPOT] == 0xff,
-			"ALLPOT changed before the first scanline boundary");
+			"ALLPOT changed before the first 15 kHz clock");
 
-	pContext->llCycleCounter = CYCLES_PER_LINE;
+	pContext->llCycleCounter = FIRST_COUNT_CYCLE;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pContext->pMemory[IO_AUDF1_POT0] == 1,
-			"POT0 did not advance on the first scanline boundary");
+			"POT0 did not advance on the first 15 kHz clock");
 	REQUIRE(pContext->pMemory[IO_AUDCTL_ALLPOT] == 0x00,
 			"ALLPOT did not clear once all pots latched");
 	REQUIRE(pIoData->cPotScanActive == 1,
 			"scan stopped as soon as ALLPOT reached zero");
 
-	pContext->llCycleCounter = CYCLES_PER_LINE * 228;
+	pContext->llCycleCounter = FIRST_COUNT_CYCLE + CYCLES_PER_LINE * 227;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pIoData->cPotScanCounter == 228,
 			"slow scan did not stop at count 228");
 	REQUIRE(pIoData->cPotScanActive == 1,
 			"scan stopped before the terminal hold cycle");
 
-	pContext->llCycleCounter = CYCLES_PER_LINE * 228 + 1;
+	pContext->llCycleCounter = FIRST_COUNT_CYCLE + CYCLES_PER_LINE * 227 + 1;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pIoData->cPotScanActive == 0,
 			"slow scan did not finish after the terminal hold cycle");
@@ -141,12 +145,11 @@ static int TestFastScanUsesMachineClockAndEndsAt229(void)
 
 	REQUIRE(pContext != NULL, "machine open failed");
 
-	ProbeMachine_ResetPotState(&tMachine);
-	pContext->pShadowMemory[IO_SKCTL_SKSTAT] = 0x07;
+	ProbeMachine_ResetPotState(&tMachine, 0x07);
 
 	Pokey_PotStartScan(pContext);
 
-	pContext->llCycleCounter = 228;
+	pContext->llCycleCounter = START_CYCLE + 228;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pContext->pMemory[IO_AUDF1_POT0] == 228,
 			"fast scan did not expose count 228 after 228 cycles");
@@ -155,14 +158,14 @@ static int TestFastScanUsesMachineClockAndEndsAt229(void)
 	REQUIRE(pIoData->cPotScanActive == 1,
 			"fast scan stopped before the 229 terminal count");
 
-	pContext->llCycleCounter = 229;
+	pContext->llCycleCounter = START_CYCLE + 229;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pContext->pMemory[IO_AUDF1_POT0] == 229,
 			"fast scan did not reach the 229 terminal count");
 	REQUIRE(pContext->pMemory[IO_AUDCTL_ALLPOT] == 0xff,
 			"ALLPOT cleared on the terminal fast-scan cycle");
 
-	pContext->llCycleCounter = 230;
+	pContext->llCycleCounter = START_CYCLE + 230;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pIoData->cPotScanActive == 0,
 			"fast scan did not finish after the terminal hold cycle");
@@ -184,13 +187,13 @@ static int TestSkctlModeChangesDoNotRetroactivelyRescaleElapsedTime(void)
 
 	REQUIRE(pContext != NULL, "machine open failed");
 
-	ProbeMachine_ResetPotState(&tMachine);
+	ProbeMachine_ResetPotState(&tMachine, 0x03);
 	Pokey_PotStartScan(pContext);
 
-	pContext->llCycleCounter = 57;
+	pContext->llCycleCounter = START_CYCLE + 57;
 	Pokey_SKCTL_SKSTAT(pContext, &cFastSkctl);
 
-	pContext->llCycleCounter = 58;
+	pContext->llCycleCounter = START_CYCLE + 58;
 	Pokey_PotUpdate(pContext);
 	REQUIRE(pIoData->cPotScanCounter == 1,
 			"SKCTL clock change reused pre-switch slow time as fast counts");

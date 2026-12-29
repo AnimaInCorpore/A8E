@@ -5,17 +5,22 @@
     const IO_SEROUT_SERIN = cfg.IO_SEROUT_SERIN;
     const IO_IRQEN_IRQST = cfg.IO_IRQEN_IRQST;
     const IO_SKCTL_SKSTAT = cfg.IO_SKCTL_SKSTAT;
+    const IO_PBCTL = cfg.IO_PBCTL;
     const CYCLE_NEVER = cfg.CYCLE_NEVER;
     const SERIAL_OUTPUT_DATA_NEEDED_CYCLES =
       cfg.SERIAL_OUTPUT_DATA_NEEDED_CYCLES;
     const SERIAL_INPUT_FIRST_DATA_READY_CYCLES =
       cfg.SERIAL_INPUT_FIRST_DATA_READY_CYCLES;
     const SERIAL_INPUT_DATA_READY_CYCLES = cfg.SERIAL_INPUT_DATA_READY_CYCLES;
-    const IRQ_SERIAL_INPUT_DATA_READY = 0x20;
+    const SERIAL_INPUT_SHIFT_CYCLES = cfg.SERIAL_INPUT_SHIFT_CYCLES;
+    const IRQ_SERIAL_INPUT_DATA_READY = cfg.IRQ_SERIAL_INPUT_DATA_READY;
 
+    const currentCycle = cfg.currentCycle;
     const cycleTimedEventUpdate = cfg.cycleTimedEventUpdate;
     const raisePokeyIrq = cfg.raisePokeyIrq;
-    const timerPeriodCpuCycles = cfg.timerPeriodCpuCycles;
+    const setSerialOutputIdle = cfg.setSerialOutputIdle;
+    const setReceiving = cfg.setReceiving;
+    const serialTimerPeriod = cfg.serialTimerPeriod;
 
     const SIO_DATA_OFFSET = 32;
     const DISK_DEVICE_ID_BASE = 0x31;
@@ -48,50 +53,58 @@
       return checksum & 0xff;
     }
 
-    function effectiveEventCycle(ctx) {
-      return ctx.cycleCounter;
-    }
-
     // The drive sends the queued response bytes one by one; see
     // serialInputSync().
     function queueSerinResponse(ctx, now, size) {
       const io = ctx.ioData;
       io.sioInSize = size | 0;
       io.sioInIndex = 0;
-      io.sioInNextCycle = now + SERIAL_INPUT_FIRST_DATA_READY_CYCLES;
+      io.sioInShifting = false;
+      io.sioInNextCycle =
+        now + SERIAL_INPUT_FIRST_DATA_READY_CYCLES - SERIAL_INPUT_SHIFT_CYCLES;
       io.serialInputDataReadyCycle = io.sioInNextCycle;
       cycleTimedEventUpdate(ctx);
     }
 
-    // Shift in every response byte whose time has come. Each byte is copied
-    // into SERIN and raises the serial input IRQ; a byte that arrives while
-    // that IRQ is still pending sets the overrun bit, SKSTAT bit 5 (AHRM 5.6).
-    // The drive paces the bytes itself, independent of when the CPU reads
-    // SERIN. Matches Pokey_SerialInputSync() in Pokey.c.
+    // Shift in every response byte whose time has come. After its stop bit a
+    // byte is copied into SERIN and raises the serial input IRQ; when that IRQ
+    // is still pending the overrun bit is set, SKSTAT bit 5 (AHRM 5.6). The
+    // drive paces the bytes itself, independent of when the CPU reads SERIN.
+    // Matches Pokey_SerialInputSync() in Pokey.c.
     function serialInputSync(ctx) {
       const io = ctx.ioData;
       const ram = ctx.ram;
-      const now = ctx.cycleCounter;
+      const now = currentCycle(ctx);
 
-      while ((io.sioInSize | 0) > 0 && io.sioInNextCycle <= now) {
+      while (io.sioInSize > 0 && io.sioInNextCycle <= now) {
+        io.sioInShifting = !io.sioInShifting;
+        setReceiving(ctx, io.sioInShifting);
+        if (io.sioInShifting) {
+          io.sioInNextCycle += SERIAL_INPUT_SHIFT_CYCLES; // start bit
+          continue;
+        }
+
         if (
           ctx.sram[IO_IRQEN_IRQST] & IRQ_SERIAL_INPUT_DATA_READY &&
           (ram[IO_IRQEN_IRQST] & IRQ_SERIAL_INPUT_DATA_READY) === 0
         ) {
-          ram[IO_SKCTL_SKSTAT] &= ~0x20 & 0xff;
+          ram[IO_SKCTL_SKSTAT] &= ~0x20;
         }
 
-        ram[IO_SEROUT_SERIN] = io.sioBuffer[io.sioInIndex & 0x3ff];
-        io.sioInIndex = (io.sioInIndex + 1) | 0;
-        io.sioInSize = (io.sioInSize - 1) | 0;
+        ram[IO_SEROUT_SERIN] = io.sioBuffer[io.sioInIndex++];
+        io.sioInSize--;
         raisePokeyIrq(ctx, IRQ_SERIAL_INPUT_DATA_READY);
 
         // After the ACK the drive executes the command before it sends the
         // result byte, at least 250 us later (AHRM 9.1).
-        if (io.sioInSize === 0) io.sioInNextCycle = CYCLE_NEVER;
-        else if (io.sioInIndex === 1)
-          {io.sioInNextCycle += SERIAL_INPUT_FIRST_DATA_READY_CYCLES;}
-        else io.sioInNextCycle += SERIAL_INPUT_DATA_READY_CYCLES;
+        if (io.sioInSize === 0) {
+          io.sioInNextCycle = CYCLE_NEVER;
+        } else {
+          io.sioInNextCycle +=
+            (io.sioInIndex === 1
+              ? SERIAL_INPUT_FIRST_DATA_READY_CYCLES
+              : SERIAL_INPUT_DATA_READY_CYCLES) - SERIAL_INPUT_SHIFT_CYCLES;
+        }
       }
 
       io.serialInputDataReadyCycle = io.sioInNextCycle;
@@ -103,9 +116,8 @@
     // Without an internal clock, assume a 19200 baud byte.
     function serialOutputBitCycles(ctx) {
       const clockMode = (ctx.sram[IO_SKCTL_SKSTAT] >> 4) & 0x07;
-      let period = 0;
-      if (clockMode >= 6) period = timerPeriodCpuCycles(ctx, 2);
-      else if (clockMode >= 2) period = timerPeriodCpuCycles(ctx, 4);
+      const period =
+        clockMode >= 2 ? serialTimerPeriod(ctx, clockMode >= 6 ? 1 : 3) : 0;
       return period ? 2 * period : (SERIAL_OUTPUT_DATA_NEEDED_CYCLES / 10) | 0;
     }
 
@@ -116,6 +128,7 @@
     // the load replaces the queued byte (AHRM 5.6).
     function serialOutputWrite(ctx, now) {
       const io = ctx.ioData;
+      setSerialOutputIdle(ctx, false);
       if (io.serialOutputNeedDataCycle !== CYCLE_NEVER) return;
 
       const bit = serialOutputBitCycles(ctx);
@@ -127,21 +140,28 @@
       cycleTimedEventUpdate(ctx);
     }
 
-    // Initialization mode resets the serial port state machines and drops a
-    // queued SEROUT byte (AHRM 5.6); the emulated drive starts over as well.
-    // The caller marks the serial output idle.
-    function serialReset(ctx) {
+    // The drive forgets a command in progress and stops sending.
+    function sioReset(ctx) {
       const io = ctx.ioData;
       io.sioOutIndex = 0;
-      io.sioOutPhase = 0;
-      io.sioDataIndex = 0;
+      io.sioDataPhase = false;
       io.sioInSize = 0;
       io.sioInIndex = 0;
+      io.sioInShifting = false;
       io.sioInNextCycle = CYCLE_NEVER;
       io.serialInputDataReadyCycle = CYCLE_NEVER;
+      setReceiving(ctx, false);
+      cycleTimedEventUpdate(ctx);
+    }
+
+    // Initialization mode resets the serial port state machines and drops a
+    // queued SEROUT byte (AHRM 5.6); the emulated drive starts over as well.
+    function serialReset(ctx) {
+      const io = ctx.ioData;
       io.serialOutputNeedDataCycle = CYCLE_NEVER;
       io.serialOutputTransmissionDoneCycle = CYCLE_NEVER;
-      cycleTimedEventUpdate(ctx);
+      setSerialOutputIdle(ctx, true);
+      sioReset(ctx);
     }
 
     function diskSectorSize(disk) {
@@ -304,8 +324,7 @@
             return;
           }
 
-          io.sioOutPhase = 1;
-          io.sioDataIndex = 0;
+          io.sioDataPhase = true;
           io.sioPendingDevice = devId & 0xff;
           io.sioPendingCmd = cmd & 0xff;
           io.sioPendingSector = sectorIndex2 & 0xffff;
@@ -395,73 +414,60 @@
       sioDeviceHandlers[devId] = diskDevice(devId);
     }
 
-    function seroutWrite(ctx, value) {
+    // PBCTL bits 5-3 = 110 drive CB2, the SIO command line, low (AHRM 9.1).
+    function isCommandLineAsserted(pbctl) {
+      return (pbctl & 0x38) === 0x30;
+    }
+
+    // The SIO command line is low while the computer sends a command frame. A
+    // falling edge makes the drive listen and drop what it was doing; it checks
+    // and executes the five bytes it got when the line rises (AHRM 9.1).
+    function commandLine(ctx, oldPbctl, newPbctl) {
       const io = ctx.ioData;
-      const now = effectiveEventCycle(ctx);
-
-      serialOutputWrite(ctx, now);
-
       const buf = io.sioBuffer;
-
-      // --- Data phase (write/put/verify) ---
-      if ((io.sioOutPhase | 0) === 1) {
-        let dataIndex = io.sioDataIndex | 0;
-        buf[SIO_DATA_OFFSET + dataIndex] = value & 0xff;
-        dataIndex = (dataIndex + 1) | 0;
-        io.sioDataIndex = dataIndex;
-
-        const expected = (io.sioPendingBytes | 0) + 1; // data + checksum
-        if (dataIndex !== expected) return;
-
-        const dataBytes = io.sioPendingBytes | 0;
-        const provided = buf[SIO_DATA_OFFSET + dataBytes] & 0xff;
-        const pendingDev = io.sioPendingDevice & 0xff;
-        const handler = sioDeviceHandlers[pendingDev];
-        if (handler && handler.onDataFrame) {
-          handler.onDataFrame(ctx, now, SIO_DATA_OFFSET, dataBytes, provided);
-        }
-
-        // Reset state.
-        io.sioOutPhase = 0;
-        io.sioDataIndex = 0;
-        io.sioPendingDevice = 0;
-        io.sioPendingCmd = 0;
-        io.sioPendingSector = 0;
-        io.sioPendingBytes = 0;
-        io.sioOutIndex = 0;
+      const asserted = isCommandLineAsserted(newPbctl);
+      if (asserted === isCommandLineAsserted(oldPbctl)) return;
+      if (asserted) {
+        sioReset(ctx);
         return;
       }
-
-      // --- Command phase ---
-      let outIdx = io.sioOutIndex | 0;
-      if (outIdx === 0) {
-        if (value > 0 && value < 255) {
-          buf[0] = value & 0xff;
-          io.sioOutIndex = 1;
-        }
-        return;
-      }
-
-      buf[outIdx] = value & 0xff;
-      outIdx = (outIdx + 1) | 0;
-      io.sioOutIndex = outIdx;
-
-      if (outIdx !== 5) return;
-
-      // Reset outgoing command state (always, like the C emulator).
-      io.sioOutIndex = 0;
 
       // Devices ignore frames for other device IDs and frames with a bad
       // checksum; the OS then times out (AHRM 9.1).
-      if (sioChecksum(buf, 4) !== (buf[4] & 0xff)) return;
+      const complete = io.sioOutIndex === 5 && sioChecksum(buf, 4) === buf[4];
+      io.sioOutIndex = 0;
+      const handler = sioDeviceHandlers[buf[0]];
+      if (complete && handler) {
+        handler.onCommandFrame(ctx, currentCycle(ctx), buf[1], buf[2], buf[3]);
+      }
+    }
 
-      const dev = buf[0] & 0xff;
-      const cmd2 = buf[1] & 0xff;
-      const aux1 = buf[2] & 0xff;
-      const aux2 = buf[3] & 0xff;
-      const handler2 = sioDeviceHandlers[dev];
-      if (handler2 && handler2.onCommandFrame) {
-        handler2.onCommandFrame(ctx, now, cmd2, aux1, aux2);
+    function seroutWrite(ctx, value) {
+      const io = ctx.ioData;
+      const buf = io.sioBuffer;
+      const now = currentCycle(ctx);
+
+      serialOutputWrite(ctx, now);
+
+      if (isCommandLineAsserted(ctx.sram[IO_PBCTL])) {
+        // A frame of any other length than five bytes is ignored.
+        if (io.sioOutIndex < 5) buf[io.sioOutIndex] = value;
+        if (io.sioOutIndex <= 5) io.sioOutIndex++;
+      } else if (io.sioDataPhase) {
+        const dataBytes = io.sioPendingBytes;
+        buf[SIO_DATA_OFFSET + io.sioOutIndex++] = value;
+        if (io.sioOutIndex === dataBytes + 1) {
+          const checksum = buf[SIO_DATA_OFFSET + dataBytes];
+          io.sioDataPhase = false;
+          io.sioOutIndex = 0;
+          sioDeviceHandlers[io.sioPendingDevice].onDataFrame(
+            ctx,
+            now,
+            SIO_DATA_OFFSET,
+            dataBytes,
+            checksum,
+          );
+        }
       }
     }
 
@@ -476,6 +482,7 @@
       serinRead: serinRead,
       serialInputSync: serialInputSync,
       serialReset: serialReset,
+      commandLine: commandLine,
     };
   }
 

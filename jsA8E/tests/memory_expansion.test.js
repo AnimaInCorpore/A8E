@@ -1,9 +1,7 @@
-/* global __dirname, console, require */
+/* global console, require */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const core = require("./core_machine.js");
 
 const PROGRAM_ADDRESS = 0x2000;
 const FLAG_I = 0x04;
@@ -22,61 +20,8 @@ const PROFILES = [
 // CPU, I/O and the memory runtime with stand-in ROMs: OS $11, self-test $44,
 // floating point $22 (reset vector $C2AA), BASIC $33.
 function loadMachine(profile) {
-  const context = {
-    console: console,
-    Math: Math,
-    Object: Object,
-    Array: Array,
-    Number: Number,
-    String: String,
-    Boolean: Boolean,
-    JSON: JSON,
-    Date: Date,
-    Error: Error,
-    Infinity: Infinity,
-    ArrayBuffer: ArrayBuffer,
-    Uint8Array: Uint8Array,
-    Uint16Array: Uint16Array,
-    Uint32Array: Uint32Array,
-    Int16Array: Int16Array,
-    Int32Array: Int32Array,
-    Float32Array: Float32Array,
-  };
-  context.window = context;
-  context.globalThis = context;
-  vm.createContext(context);
-  for (const file of ["hw.js", "cpu_tables.js", "cpu.js", "state.js", "io.js", "memory.js"]) {
-    const source = fs.readFileSync(path.join(__dirname, "..", "js", "core", file), "utf8");
-    vm.runInContext(source, context, { filename: file });
-  }
-
-  const hw = context.A8EHw.createApi();
-  const CPU = context.A8E6502;
-  const state = context.A8EState.createApi({
-    CPU: CPU,
-    CYCLES_PER_LINE: hw.CYCLES_PER_LINE,
-    CYCLE_NEVER: hw.CYCLE_NEVER,
-    IO_INIT_VALUES: hw.IO_INIT_VALUES,
-    ioRegisterAddress: hw.ioRegisterAddress,
-  });
+  const { context, CPU, hw, state, io, pokey } = core.loadMachine();
   const noop = function () {};
-  const io = context.A8EIo.createApi(
-    Object.assign({}, hw, {
-      CPU: CPU,
-      pokeyAudioSync: noop,
-      pokeyAudioOnRegisterWrite: noop,
-      pokeyPotPrepareSkctlWrite: noop,
-      pokeyPotStartScan: noop,
-      pokeyRestartTimers: noop,
-      pokeyArmInactiveTimers: noop,
-      pokeySyncLfsr17: noop,
-      pokeySeroutWrite: noop,
-      pokeySerinRead: function () {
-        return 0;
-      },
-      pokeyPotUpdate: noop,
-    }),
-  );
   const machine = {
     ctx: CPU.makeContext(),
     media: {},
@@ -107,8 +52,7 @@ function loadMachine(profile) {
     getTurbo: function () {
       return false;
     },
-    pokeyAudioResetState: noop,
-    pokeyAudioSetTurbo: noop,
+    pokey: pokey,
     createExtendedMemory: io.createExtendedMemory,
     basicRomMapped: io.basicRomMapped,
     selfTestRomMapped: io.selfTestRomMapped,
@@ -134,7 +78,6 @@ function executeAbsolute(system, opcode, address) {
   ctx.ram[PROGRAM_ADDRESS + 2] = (address >> 8) & 0xff;
   ctx.cpu.pc = PROGRAM_ADDRESS;
   ctx.cpu.ps |= FLAG_I;
-  ctx.stallCycleCounter = 0;
   system.CPU.executeOne(ctx);
 }
 

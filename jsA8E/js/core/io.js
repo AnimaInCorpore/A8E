@@ -72,18 +72,8 @@
     const IO_VDELAY = cfg.IO_VDELAY;
     const IO_VSCROL = cfg.IO_VSCROL;
     const IO_WSYNC = cfg.IO_WSYNC;
-    const pokeyAudioSync = cfg.pokeyAudioSync;
-    const pokeyAudioOnRegisterWrite = cfg.pokeyAudioOnRegisterWrite;
-    const pokeyPotPrepareSkctlWrite = cfg.pokeyPotPrepareSkctlWrite;
-    const pokeyPotStartScan = cfg.pokeyPotStartScan;
-    const pokeyRestartTimers = cfg.pokeyRestartTimers;
-    const pokeyArmInactiveTimers = cfg.pokeyArmInactiveTimers;
-    const pokeySyncLfsr17 = cfg.pokeySyncLfsr17;
-    const pokeySeroutWrite = cfg.pokeySeroutWrite;
-    const pokeySerinRead = cfg.pokeySerinRead;
-    const pokeySerialInputSync = cfg.pokeySerialInputSync;
-    const pokeySerialReset = cfg.pokeySerialReset;
-    const pokeyPotUpdate = cfg.pokeyPotUpdate;
+    const currentCycle = cfg.currentCycle;
+    const pokey = cfg.pokey;
     const ioRegisterAddress = cfg.ioRegisterAddress;
     const IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE =
       cfg.IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE;
@@ -252,9 +242,10 @@
     // the CPU at $4000-$7FFF (AHRM 2.7).
     function anticRead(ctx, address) {
       const view = ctx.ioData.anticWindow;
-      return view && (address & 0xc000) === 0x4000
-        ? view[address & 0x3fff]
-        : ctx.ram[address & 0xffff];
+      if (view && (address & 0xc000) === 0x4000) return view[address & 0x3fff];
+      // The chips answer ANTIC, too.
+      if ((address & 0xf800) === 0xd000) return CPU.read(ctx, address);
+      return ctx.ram[address & 0xffff];
     }
 
     // Maps the OS, BASIC and self-test ROMs for the port B pins (AHRM 2.6).
@@ -464,8 +455,9 @@
             break;
 
           case IO_CONSOL:
-            // Only speaker bit is writable; key bits are read-only.
-            sram[addr] = v & 0x08;
+            // Bit 3 is the speaker line, which the XL mixes into its audio.
+            pokey.sync(ctx, currentCycle(ctx));
+            sram[addr] = v & 0x0f;
             break;
 
           // --- POKEY ---
@@ -477,31 +469,25 @@
           case IO_AUDC3_POT5:
           case IO_AUDF4_POT6:
           case IO_AUDC4_POT7:
-          case IO_AUDCTL_ALLPOT:
-            if (io.pokeyAudio)
-              {pokeyAudioSync(ctx, io.pokeyAudio, ctx.cycleCounter);}
+            pokey.sync(ctx, currentCycle(ctx));
             sram[addr] = v;
-            if (io.pokeyAudio)
-              {pokeyAudioOnRegisterWrite(io.pokeyAudio, addr, v);}
-            pokeyArmInactiveTimers(ctx);
+            break;
+
+          case IO_AUDCTL_ALLPOT:
+            pokey.audctlWrite(ctx, v);
             break;
 
           case IO_POTGO:
             sram[addr] = v;
-            pokeyPotStartScan(ctx);
+            pokey.potStartScan(ctx);
             break;
 
           case IO_STIMER_KBCODE:
-            if (io.pokeyAudio)
-              {pokeyAudioSync(ctx, io.pokeyAudio, ctx.cycleCounter);}
             sram[addr] = v;
-            if (io.pokeyAudio)
-              {pokeyAudioOnRegisterWrite(io.pokeyAudio, addr, v);}
-            pokeyRestartTimers(ctx);
+            pokey.stimerWrite(ctx);
             break;
 
           case IO_SKREST_RANDOM:
-            pokeySyncLfsr17(ctx);
             sram[addr] = v;
             // SKRES resets the frame error and overrun bits of SKSTAT
             // (AHRM 14.4).
@@ -510,35 +496,23 @@
 
           case IO_SEROUT_SERIN:
             sram[addr] = v;
-            // Writing SEROUT starts shifting a byte out: IRQST bit 3 shows
-            // the transmission in progress.
-            setSerialOutputIdle(ctx, false);
-            pokeySeroutWrite(ctx, v);
+            pokey.seroutWrite(ctx, v);
             break;
 
           case IO_IRQEN_IRQST:
-            // Bytes that arrived before the write see the old IRQEN.
-            pokeySerialInputSync(ctx);
+            // Events before the write see the old IRQEN.
+            pokey.sync(ctx, currentCycle(ctx));
+            pokey.serialInputSync(ctx);
             // Disabling a source resets its latched status bit; bit 3 is not
             // latched and ignores IRQEN (AHRM 14.4).
             sram[addr] = v;
             ram[addr] |= ~v & ~IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE & 0xff;
             updateIrqLine(ctx);
+            pokey.updateTimerEvent(ctx);
             break;
 
           case IO_SKCTL_SKSTAT:
-            pokeySyncLfsr17(ctx);
-            pokeyPotPrepareSkctlWrite(ctx);
-            sram[addr] = v;
-            if (io.pokeyAudio)
-              {pokeyAudioOnRegisterWrite(io.pokeyAudio, addr, v);}
-            // Initialization mode (bits 0-1 = 0) resets the serial port; the
-            // output shift register goes idle.
-            if ((v & 0x03) === 0) {
-              pokeySerialReset(ctx);
-              setSerialOutputIdle(ctx, true);
-            }
-            pokeyArmInactiveTimers(ctx);
+            pokey.skctlWrite(ctx, v);
             break;
 
           // --- PIA ---
@@ -562,6 +536,7 @@
 
           case IO_PACTL:
           case IO_PBCTL:
+            if (addr === IO_PBCTL) pokey.sioCommandLine(ctx, sram[addr], v);
             // Bits 5-0 read back as written; bits 7-6 are the (unmodeled)
             // IRQ flags (AHRM 14.5).
             sram[addr] = v;
@@ -584,14 +559,9 @@
             chbaseTiming.initialized = true;
             chbaseTiming.rawValue = v & 0xff;
             chbaseTiming.pendingValue = v & 0xff;
-            // AHRM 4.4: CHBASE change takes effect 2 color clocks after
-            // the register write.  The 6502 bus write occurs on the last
-            // cycle of the instruction, so offset by (instructionCycles − 1)
-            // to place the latch relative to the actual write cycle.
-            const writeCycleOffset =
-              Math.max((ctx.currentInstructionCycles | 0) - 1, 0);
-            chbaseTiming.pendingClock =
-              (io.clock | 0) + writeCycleOffset + 2;
+            // AHRM 4.4: a CHBASE change takes effect two cycles after the
+            // write.
+            chbaseTiming.pendingClock = io.clock + 2;
             break;
           }
 
@@ -611,49 +581,27 @@
             break;
 
           case IO_WSYNC: {
-            // A read of WSYNC in the same instruction means a read-modify-
-            // write instruction; its first (dummy) write is the one that
-            // counts.
-            const readModifyWrite = io.wsyncReadMark === ctx.cycleCounter + 1;
-            const instructionCycles = Math.max(ctx.currentInstructionCycles | 0, 1);
-            // The CPU runs instructions atomically from their first cycle;
-            // the write happens on the last cycle (RMW: the dummy write one
-            // cycle earlier), like the CHBASE latch.
-            let writeCycle = ctx.cycleCounter + instructionCycles - 1;
-            if (readModifyWrite && instructionCycles > 1) writeCycle--;
+            // RDY goes low one cycle after the write, so the next instruction
+            // fetches its opcode before the CPU stops, unless DMA takes that
+            // cycle.
+            const writeCycle = currentCycle(ctx);
+            ctx.haltStartCycle = writeCycle + 2;
+            ctx.haltEndCycle = wsyncEndCycle(io, writeCycle);
 
-            let lineStart = io.displayListFetchCycle;
-            if (lineStart > writeCycle) {
-              lineStart = Math.floor(writeCycle / CYCLES_PER_LINE) * CYCLES_PER_LINE;
+            // A read-modify-write instruction already wrote WSYNC one cycle
+            // earlier, and its second write ignores RDY. If only that write
+            // met the deadline, its halt is over before it would take effect.
+            if (
+              io.wsyncReadMark === writeCycle + 1 &&
+              wsyncEndCycle(io, writeCycle - 1) === ctx.haltEndCycle
+            ) {
+              ctx.haltStartCycle--;
             }
-            lineStart +=
-              Math.floor((writeCycle - lineStart) / CYCLES_PER_LINE) * CYCLES_PER_LINE;
-            const writeCycleInLine = writeCycle - lineStart;
-
-            // AHRM 4.9: a write up to cycle 103 halts the CPU until cycle
-            // 105 of this line, a later write until cycle 105 of the next
-            // line. The opcode fetch of the next instruction still happens
-            // right after the write, so it appears to start on cycle 104.
-            // An RMW write is followed by its second write instead, so the
-            // next instruction starts on cycle 105; if the two writes land
-            // on cycles 103 and 104, it starts on 105 but continues on
-            // cycle 105 of the next line.
-            let target;
-            if (!readModifyWrite) {
-              target = lineStart + 104;
-              if (writeCycleInLine >= 104) target += CYCLES_PER_LINE;
-            } else if (writeCycleInLine <= 102) {
-              target = lineStart + 105;
-            } else if (writeCycleInLine === 103) {
-              target = lineStart + CYCLES_PER_LINE + 104;
-            } else {
-              target = lineStart + CYCLES_PER_LINE + 105;
-            }
-            ctx.stallCycleCounter = Math.max(ctx.stallCycleCounter, target);
             break;
           }
 
-          case IO_NMIEN:
+          case IO_NMIEN: {
+            const oldNmien = sram[addr];
             // Only bits 7-5 are used (DLI/VBI/RESET).
             sram[addr] = v & (NMI_DLI | NMI_VBI | NMI_RESET);
             if (io.inDrawLine) {
@@ -671,11 +619,16 @@
                   nmiTiming.enabledByCycle7 = sram[addr] & 0xff;
                   nmiTiming.enabledByCycle8 = sram[addr] & 0xff;
                 } else if (lineCycle === 8) {
+                  // Disabling still works on the cycle that raises the NMI.
+                  if (oldNmien & ~sram[addr] & ram[IO_NMIRES_NMIST]) {
+                    ctx.nmiPending = 0;
+                  }
                   nmiTiming.enabledByCycle8 = sram[addr] & 0xff;
                 }
               }
             }
             break;
+          }
 
           case IO_NMIRES_NMIST:
             // Writing clears pending NMI status bits; bits 4-0 always read 1.
@@ -712,26 +665,22 @@
           // OS ROM reads CONSOL at $C49A (PC will be $C49D during the read) to
           // decide whether to disable BASIC. Optionally force OPTION held there.
           if (io.optionOnStart && (ctx.cpu.pc & 0xffff) === 0xc49d) return 0x03;
-          return ram[addr] & 0xff;
+          // Four pulled-up lines: a pressed key or a 1 written to CONSOL
+          // grounds a line, and it reads 0 (AHRM 6.11, 14.3). ram holds the
+          // keys.
+          return (ram[addr] | 0x08) & ~sram[addr];
 
         case IO_STIMER_KBCODE:
           // KBCODE is stored in RAM at this address by keyboard events.
           return ram[addr] & 0xff;
 
         case IO_SKREST_RANDOM:
-          // RANDOM shows eight bits of the 17-bit polynomial counter, or of
-          // the 9-bit one while AUDCTL bit 7 is set (AHRM 14.4).
-          pokeySyncLfsr17(ctx);
-          ram[addr] =
-            sram[IO_AUDCTL_ALLPOT] & 0x80
-              ? (io.pokeyLfsr9 >> 1) & 0xff
-              : io.pokeyLfsr17 & 0xff;
-          return ram[addr] & 0xff;
+          return pokey.readRandom(ctx);
 
         case IO_SEROUT_SERIN:
           // Reading SERIN has no side effects; software acknowledges the
           // data-ready IRQ through IRQEN (AHRM 5.6, 5.7).
-          return pokeySerinRead(ctx);
+          return pokey.serinRead(ctx);
 
         case IO_AUDF1_POT0:
         case IO_AUDC1_POT1:
@@ -742,21 +691,29 @@
         case IO_AUDF4_POT6:
         case IO_AUDC4_POT7:
         case IO_AUDCTL_ALLPOT:
-          pokeyPotUpdate(ctx);
+          pokey.potUpdate(ctx);
           return ram[addr] & 0xff;
 
         case IO_SKCTL_SKSTAT:
-          pokeySyncLfsr17(ctx);
-          pokeySerialInputSync(ctx);
+          pokey.serialInputSync(ctx);
           return ram[addr] & 0xff;
 
         case IO_WSYNC:
-          io.wsyncReadMark = ctx.cycleCounter + 1;
+          io.wsyncReadMark = currentCycle(ctx) + 1;
           return ram[addr] & 0xff;
 
         default:
           return ram[addr] & 0xff;
       }
+    }
+
+    // A WSYNC write up to cycle 103 halts the CPU until cycle 105 of the same
+    // line, a later one until cycle 105 of the next line (AHRM 4.9).
+    function wsyncEndCycle(io, writeCycle) {
+      let endCycle = io.displayListFetchCycle + 105;
+      // After the debugger stopped the CPU it can still be in the last line.
+      if (writeCycle < io.displayListFetchCycle) endCycle -= CYCLES_PER_LINE;
+      return writeCycle + 1 < endCycle ? endCycle : endCycle + CYCLES_PER_LINE;
     }
 
     // The XL Reset key drives the reset lines of the 6502, ANTIC and the PIA

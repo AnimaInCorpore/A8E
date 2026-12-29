@@ -16,6 +16,7 @@
 #include "6502.h"
 #include "AtariIo.h"
 #include "Pia.h"
+#include "Pokey.h"
 
 /********************************************************************
 *
@@ -308,8 +309,15 @@ u8 *Pia_PBCTL(_6502_Context_t *pContext, u8 *pValue)
 {
 	if(pValue)
 	{
+		u8 bCommand = PIA_SIO_COMMAND(*pValue);
+		u8 bWasCommand = PIA_SIO_COMMAND(SRAM[IO_PBCTL]);
+
 		SRAM[IO_PBCTL] = *pValue;
 		RAM[IO_PBCTL] = *pValue & 0x3f; /* bits 7-6 are the (unmodeled) IRQ flags */
+		if(bCommand != bWasCommand)
+		{
+			Pokey_SioCommandLine(pContext, bCommand);
+		}
 #ifdef VERBOSE_REGISTER
 		printf("             [%16llu]", pContext->llCycleCounter);
 		printf(" PBCTL: %02X\n", *pValue);

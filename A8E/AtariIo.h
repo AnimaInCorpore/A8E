@@ -50,6 +50,8 @@
 #define LINES_PER_SCREEN_MAX LINES_PER_SCREEN_PAL
 #define COLOR_CLOCKS_PER_LINE (PIXELS_PER_LINE / 2)
 #define CYCLES_PER_LINE (COLOR_CLOCKS_PER_LINE / 2)
+#define FIRST_VISIBLE_LINE 8
+#define LAST_VISIBLE_LINE 247
 
 #define ATARI_CPU_HZ_NTSC 1789773u
 #define ATARI_CPU_HZ_PAL 1773447u
@@ -77,9 +79,12 @@ typedef enum
 
 #define CONSOL_HACK
 
-#define SERIAL_OUTPUT_DATA_NEEDED_CYCLES 900
+/* One byte is ten bits of 94 cycles at the 19200 baud of the SIO bus. A
+   received byte is ready 19 half bits after its start bit (AHRM 5.6). */
+#define SERIAL_OUTPUT_DATA_NEEDED_CYCLES 940
 #define SERIAL_INPUT_FIRST_DATA_READY_CYCLES 3000
-#define SERIAL_INPUT_DATA_READY_CYCLES 900
+#define SERIAL_INPUT_DATA_READY_CYCLES 940
+#define SERIAL_INPUT_SHIFT_CYCLES 895
 
 #define IRQ_TIMER_1 0x01
 #define IRQ_TIMER_2 0x02
@@ -90,37 +95,55 @@ typedef enum
 #define IRQ_OTHER_KEY_PRESSED 0x40
 #define IRQ_BREAK_KEY_PRESSED 0x80
 
+#define KEY_NONE 0xff
+
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
+
+/* Adds within the low bits of an address, as ANTIC's split counters do. */
+#define FIXED_ADD(address, bits, value) ((address) = ((address) & ~(bits)) | (((address) + (value)) & (bits)))
 
 typedef struct
 {
 	u32 lCurrentDisplayLine;
 
 	SDL_Surface *pSdlAtariSurface;
-	u8 *pPriorityData;
 } VideoData_t;
 
+/* ANTIC's state within a scan line (AHRM 4.11-4.14) */
 typedef struct
 {
-	u8 *pDestination;
-	u8 *pPriorityData;
-	u16 sDisplayMemoryAddress;
-	u32 lBytesPerLine;
-	u8 cPlayfieldDmaStealCount;
 	u8 cRefreshDmaPending;
 	u8 cDisplayListInstructionDmaPending;
 	u8 cDisplayListAddressDmaRemaining;
-	u8 cPmgFirstVisibleSpan;
-	u8 aPlayerPmgShift[4];
-	u8 aPlayerPmgState[4];
-	u8 aMissilePmgShift[4];
-	u8 aMissilePmgState[4];
+	u8 bDisplayListDma; /* DMACTL bit 5 as of the start of the line */
+	u8 cPmgDmactl; /* DMACTL one cycle ago, for the P/M DMA */
+
+	u8 cDmaClock; /* ring that times the playfield fetches */
+	u8 cLineBufferIndex;
 	u8 aPlayfieldLineBuffer[48];
-	u8 aScheduledPlayfieldDma[CYCLES_PER_LINE];
-	/* GTIA modes 9/11: raw 4-bit pixel per color clock of this line */
-	u8 aGtiaPixels[PIXELS_PER_LINE / 2 + 1];
+	u8 cNameBit7;
+	u8 aNames[8]; /* names waiting for their character data fetch */
+	u8 aGraphics[8]; /* fetched bytes waiting for the shift register */
+	u16 aCodes[8]; /* and the ANx codes of their pixel values */
+
+	u8 cShiftClock; /* ring that times the pixels */
+	u8 cShiftRegister;
+	u16 sShiftCodes;
+	u8 cDelayedCode; /* last ANx code, for HSCROL bit 0 */
+	u8 aAnCodes[4]; /* ANx codes of the last four color clocks */
 } DrawLineData_t;
+
+/* GTIA's display pipeline (AHRM 6.5, 6.10) */
+typedef struct
+{
+	u8 bHires;
+	u8 aPriorHistory[2]; /* PRIOR one and two cycles ago */
+	u8 aPositionsAndSizes[13]; /* HPOSP0 to SIZEM one cycle ago */
+	u8 aShift[8]; /* P0-P3, then M0-M3 */
+	u8 aShiftState[8];
+	u8 aObjects[2]; /* objects on the next two color clocks */
+} GtiaOutput_t;
 
 typedef struct
 {
@@ -134,9 +157,7 @@ typedef struct
 	u64 llSerialOutputNeedDataCycle;
 	u64 llSerialOutputTransmissionDoneCycle;
 	u64 llSerialInputDataReadyCycle;
-	u64 llTimer1Cycle;
-	u64 llTimer2Cycle;
-	u64 llTimer4Cycle;
+	u64 llPokeyTimerCycle; /* next timer underflow with an enabled IRQ */
 	u8 bInDrawLine;
 	u8 cNmienEnabledByCycle7;
 	u8 cNmienEnabledByCycle8;
@@ -157,7 +178,6 @@ typedef struct
 	u8 cCurrentDisplayListCommand;
 	u32 lNextDisplayListLine;
 	u16 sDisplayListAddress;
-	u16 sRowDisplayMemoryAddress;
 	u16 sDisplayMemoryAddress;
 	u8 bFirstRowScanline;
 
@@ -187,11 +207,17 @@ typedef struct
 	u8 *pMainWindow;
 	u8 *pAnticWindow; /* what ANTIC reads at $4000-$7FFF when that is not the CPU view */
 	u8 cReadValuePortA; /* PORTA input register as last read (AHRM 2.5) */
+	u8 cReadValueConsol; /* CONSOL as last read (AHRM 6.11) */
 
 	VideoData_t tVideoData;
 	DrawLineData_t tDrawLineData;
+	GtiaOutput_t tGtiaOutput;
 
-	u32 lKeyPressCounter;
+	/* Key matrix (AHRM 5.8): 0 for a key that is up, else its Shift and
+	   Control bits (6 and 7) and bit 0. */
+	u8 aKeyMatrix[64];
+	u8 cPressedKey; /* the key POKEY has registered, or KEY_NONE */
+	u8 bShiftKeyDown;
 	u8 cJoystickArrowMask;
 	u8 cCursorKeyArrowMask; /* arrows held as Shift+arrow cursor keys */
 
@@ -221,19 +247,12 @@ void AtariIoOpenMachine(
 	AtariMemoryExpansion_t eMemoryExpansion);
 void AtariIoClose(_6502_Context_t *pContext);
 
+u64 AtariIoCurrentCycle(_6502_Context_t *pContext);
 void AtariIoCycleTimedEventUpdate(_6502_Context_t *pContext);
 void AtariIoStatus(_6502_Context_t *pContext);
 
 #ifdef A8E_ENABLE_TEST_PROBES
 void AtariIoTimingProbeStepClock(_6502_Context_t *pContext);
-u8 AtariIoTimingProbeFetchBufferedDisplayByte(
-	_6502_Context_t *pContext,
-	u8 cBufferIndex,
-	u32 lCycleOffset);
-u8 AtariIoTimingProbeFetchUnbufferedDisplayByte(
-	_6502_Context_t *pContext,
-	u16 sAddress,
-	u32 lCycleOffset);
 #endif
 
 void AtariIoDrawScreen(

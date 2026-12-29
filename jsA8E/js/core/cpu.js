@@ -1,8 +1,9 @@
 (function () {
   "use strict";
 
-  // Port of the repo's 6502.c core. Focuses on correctness vs cycle accuracy;
-  // the original code table does not model page-cross penalties either.
+  // Port of the repo's 6502.c core. An instruction or interrupt sequence
+  // begins on its first cycle and takes effect on its last one, where the 6502
+  // does its register access.
 
   const FLAG_N = 0x80;
   const FLAG_V = 0x40;
@@ -16,6 +17,14 @@
   const ACCESS_MODE_FN = 0;
   const ACCESS_MODE_RAM = 1;
   const ACCESS_MODE_ROM = 2;
+  const PENDING_NONE = 0;
+  const PENDING_INSTRUCTION = 1;
+  const PENDING_INTERRUPT = 2; // IRQ, NMI or BRK entry sequence
+  const OPCODE_BRK = 0x00;
+  const OPCODE_RTI = 0x40;
+  const NMI_VECTOR = 0xfffa;
+  const IRQ_VECTOR = 0xfffe;
+  const INTERRUPT_CYCLES = 7;
   const CpuTables = window.A8ECpuTables;
   if (!CpuTables || !CpuTables.buildCodeTable) {
     throw new Error("A8ECpuTables is not loaded");
@@ -62,24 +71,37 @@
       accessAddress: 0,
       accessMode: ACCESS_MODE_FN,
       pageCrossed: 0,
-      cycleCounter: 0,
-      stallCycleCounter: 0,
+      cycleCounter: 0, // cycle after the pending instruction or stolen cycle
+      pending: PENDING_NONE,
+      nextPc: 0, // PC after the operand bytes; PC to push for an interrupt
+      branchTaken: false,
+      interruptPollCycle: 0, // cycles left when the interrupts are polled
+      nextInterruptVector: 0, // interrupt accepted by the last poll, 0 if none
+      interruptVector: 0,
+      interruptBreakFlag: 0,
+      // Cycles [start, end) with RDY pulled low by WSYNC.
+      haltStartCycle: 0,
+      haltEndCycle: 0,
       ioCycleTimedEventCycle: Infinity,
       ioMasterTimedEventCycle: Infinity,
       ioBeamTimedEventCycle: Infinity,
       ioCycleTimedEventFunction: null,
       nmiPending: 0,
       irqPending: 0,
+      // Both inputs as they were in the previous cycle, which is what the CPU
+      // acts on.
+      nmiDetected: 0,
+      irqDetected: 0,
       halted: 0, // set by a KIL opcode; only a reset clears it
       breakRun: false,
       instructionCounter: 0,
+      stopAtInstruction: -1, // instructionCounter value to stop at, for stepping
       currentInstructionPc: 0,
       currentOpcode: 0,
-      currentInstructionCycles: 0,
+      currentInstructionCycle: 0, // its first cycle
       memoryWriteHook: null,
       instructionTraceHook: null,
       illegalOpcodeHook: null,
-      stealDmaReentrancyGuard: false,
       // Set by outside modules (Atari IO).
       ioData: null,
       // PC hooks: address -> function(ctx).  Return true to skip normal execution.
@@ -131,42 +153,27 @@
     return ps;
   }
 
-  function serviceInterrupt(ctx, vectorAddr, breakFlag, pcToPush) {
+  function beginInterrupt(ctx, vector, breakFlag, pcToPush) {
+    ctx.pending = PENDING_INTERRUPT;
+    ctx.interruptVector = vector;
+    ctx.interruptBreakFlag = breakFlag;
+    ctx.nextPc = pcToPush & 0xffff;
+    ctx.cycleCounter += INTERRUPT_CYCLES;
+  }
+
+  function completeInterrupt(ctx) {
     const cpu = ctx.cpu;
+    const vector = ctx.interruptVector;
     // Stack always in RAM ($0100-$01FF).
-    writeRam(ctx, 0x100 + cpu.sp, (pcToPush >> 8) & 0xff);
+    writeRam(ctx, 0x100 + cpu.sp, (ctx.nextPc >> 8) & 0xff);
     cpu.sp = (cpu.sp - 1) & 0xff;
-    writeRam(ctx, 0x100 + cpu.sp, pcToPush & 0xff);
+    writeRam(ctx, 0x100 + cpu.sp, ctx.nextPc & 0xff);
     cpu.sp = (cpu.sp - 1) & 0xff;
-    writeRam(ctx, 0x100 + cpu.sp, getPsWithB(ctx, breakFlag));
+    writeRam(ctx, 0x100 + cpu.sp, getPsWithB(ctx, ctx.interruptBreakFlag));
     cpu.sp = (cpu.sp - 1) & 0xff;
 
     cpu.ps |= FLAG_I;
-    cpu.pc = ctx.ram[vectorAddr] | (ctx.ram[(vectorAddr + 1) & 0xffff] << 8);
-  }
-
-  function stall(ctx, cycles) {
-    const target = ctx.cycleCounter + cycles;
-    if (target > ctx.stallCycleCounter) ctx.stallCycleCounter = target;
-  }
-
-  function stealDma(ctx, cycles) {
-    ctx.cycleCounter += cycles;
-    if (ctx.cycleCounter > ctx.stallCycleCounter) {
-      ctx.stallCycleCounter = ctx.cycleCounter;
-    }
-    if (
-      !ctx.stealDmaReentrancyGuard &&
-      ctx.ioCycleTimedEventFunction &&
-      ctx.cycleCounter >= ctx.ioCycleTimedEventCycle
-    ) {
-      ctx.stealDmaReentrancyGuard = true;
-      try {
-        ctx.ioCycleTimedEventFunction(ctx);
-      } finally {
-        ctx.stealDmaReentrancyGuard = false;
-      }
-    }
+    cpu.pc = ctx.ram[vector] | (ctx.ram[vector + 1] << 8);
   }
 
   function accumulatorAccess(ctx, value) {
@@ -224,27 +231,21 @@
     ctx.nmiPending = 1;
   }
 
-  function servicePendingInterrupts(ctx) {
-    // The NMI is edge-triggered and independent of I (AHRM 3.4): each latched
-    // edge is serviced once, even inside a running NMI handler, so a VBI can
-    // interrupt a long DLI and a handler that exits without RTI does not
-    // block later NMIs.
-    if (ctx.nmiPending) {
+  // Polls the interrupt inputs and remembers what follows the instruction.
+  // The NMI is edge-triggered and independent of I (AHRM 3.4): each latched
+  // edge is serviced once, even inside a running NMI handler, so a VBI can
+  // interrupt a long DLI and a handler that exits without RTI does not block
+  // later NMIs. The IRQ line is level-triggered (AHRM 5.7): POKEY keeps it
+  // asserted until the pending status is cleared, so the handler cannot
+  // re-enter while I is set and runs again after RTI if the source was not
+  // acknowledged.
+  function pollInterrupts(ctx, irqDisabled) {
+    if (ctx.nmiDetected) {
       ctx.nmiPending = 0;
-      serviceInterrupt(ctx, 0xfffa, 0, ctx.cpu.pc);
-      ctx.cycleCounter += 7;
-      return true;
+      ctx.nextInterruptVector = NMI_VECTOR;
+    } else if (ctx.irqDetected && !irqDisabled) {
+      ctx.nextInterruptVector = IRQ_VECTOR;
     }
-    // The IRQ line is level-triggered (AHRM 5.7): POKEY keeps it asserted
-    // until the pending status is cleared, so it is not consumed here. The
-    // handler cannot re-enter while I is set and runs again after RTI if the
-    // source was not acknowledged.
-    if (ctx.irqPending && !hasFlag(ctx.cpu.ps, FLAG_I)) {
-      serviceInterrupt(ctx, 0xfffe, 0, ctx.cpu.pc);
-      ctx.cycleCounter += 7;
-      return true;
-    }
-    return false;
   }
 
   function reset(ctx) {
@@ -252,7 +253,11 @@
     cpu.sp = 0xfd;
     // Reset sets I but leaves D alone on the NMOS 6502 (AHRM 3.1).
     cpu.ps = (cpu.ps | FLAG_I) & ~FLAG_B;
+    ctx.pending = PENDING_NONE;
+    ctx.nextInterruptVector = 0;
+    ctx.haltEndCycle = 0;
     ctx.nmiPending = 0;
+    ctx.nmiDetected = 0;
     ctx.halted = 0;
     cpu.pc = ctx.ram[0xfffc] | (ctx.ram[0xfffd] << 8);
     ctx.cycleCounter += 7;
@@ -473,17 +478,14 @@
   function opLDA(ctx) {
     ctx.cpu.a = readAccess(ctx);
     setZN(ctx, ctx.cpu.a);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opLDX(ctx) {
     ctx.cpu.x = readAccess(ctx);
     setZN(ctx, ctx.cpu.x);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opLDY(ctx) {
     ctx.cpu.y = readAccess(ctx);
     setZN(ctx, ctx.cpu.y);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opSTA(ctx) {
     writeAccess(ctx, ctx.cpu.a);
@@ -519,26 +521,21 @@
   }
   function opADC(ctx) {
     adcValue(ctx, readAccess(ctx));
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opAND(ctx) {
     ctx.cpu.a = ctx.cpu.a & readAccess(ctx) & 0xff;
     setZN(ctx, ctx.cpu.a);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opEOR(ctx) {
     ctx.cpu.a = (ctx.cpu.a ^ readAccess(ctx)) & 0xff;
     setZN(ctx, ctx.cpu.a);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opORA(ctx) {
     ctx.cpu.a = (ctx.cpu.a | readAccess(ctx)) & 0xff;
     setZN(ctx, ctx.cpu.a);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opSBC(ctx) {
     sbcValue(ctx, readAccess(ctx));
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   // Read-modify-write opcodes take flags (and the ALU input of the merged
   // undocumented ones) from the computed value, not from a read-back, so a
@@ -612,7 +609,6 @@
     const cpu = ctx.cpu;
     const v = readAccess(ctx);
     cpu.ps = setCompare(cpu.ps, cpu.a, v);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opCPX(ctx) {
     const cpu = ctx.cpu;
@@ -624,72 +620,13 @@
     const v = readAccess(ctx);
     cpu.ps = setCompare(cpu.ps, cpu.y, v);
   }
-  function opBCC(ctx) {
-    if (!hasFlag(ctx.cpu.ps, FLAG_C)) {
-      const oldPc = ctx.cpu.pc;
+  function opBranch(ctx) {
+    if (ctx.branchTaken) {
       ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
     }
   }
-  function opBCS(ctx) {
-    if (hasFlag(ctx.cpu.ps, FLAG_C)) {
-      const oldPc = ctx.cpu.pc;
-      ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
-    }
-  }
-  function opBEQ(ctx) {
-    if (hasFlag(ctx.cpu.ps, FLAG_Z)) {
-      const oldPc = ctx.cpu.pc;
-      ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
-    }
-  }
-  function opBMI(ctx) {
-    if (hasFlag(ctx.cpu.ps, FLAG_N)) {
-      const oldPc = ctx.cpu.pc;
-      ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
-    }
-  }
-  function opBNE(ctx) {
-    if (!hasFlag(ctx.cpu.ps, FLAG_Z)) {
-      const oldPc = ctx.cpu.pc;
-      ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
-    }
-  }
-  function opBPL(ctx) {
-    if (!hasFlag(ctx.cpu.ps, FLAG_N)) {
-      const oldPc = ctx.cpu.pc;
-      ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
-    }
-  }
-  function opBVC(ctx) {
-    if (!hasFlag(ctx.cpu.ps, FLAG_V)) {
-      const oldPc = ctx.cpu.pc;
-      ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
-    }
-  }
-  function opBVS(ctx) {
-    if (hasFlag(ctx.cpu.ps, FLAG_V)) {
-      const oldPc = ctx.cpu.pc;
-      ctx.cpu.pc = (ctx.cpu.pc + signed8(readAccess(ctx))) & 0xffff;
-      ctx.cycleCounter++;
-      if ((oldPc & 0xff00) !== (ctx.cpu.pc & 0xff00)) ctx.cycleCounter++;
-    }
-  }
-  function opBRK(ctx) {
-    serviceInterrupt(ctx, 0xfffe, 1, (ctx.cpu.pc + 1) & 0xffff);
+  function opBRK() {
+    // Runs as an interrupt sequence, see begin().
   }
   function opJMP(ctx) {
     ctx.cpu.pc = ctx.accessAddress & 0xffff;
@@ -783,7 +720,6 @@
     ctx.cpu.a = v;
     ctx.cpu.x = v;
     setZN(ctx, v);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opSLO(ctx) {
     let v = readAccess(ctx);
@@ -808,7 +744,6 @@
   // NOP abs and NOP abs,X read like LDA, including the page-cross cycle (AHRM 3.5).
   function opTOP(ctx) {
     readAccess(ctx);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   function opASR(ctx) {
     ctx.cpu.a = ctx.cpu.a & readAccess(ctx) & 0xff;
@@ -900,7 +835,6 @@
     const value = readAccess(ctx) & cpu.sp;
     cpu.sp = cpu.a = cpu.x = value & 0xff;
     setZN(ctx, value);
-    if (ctx.pageCrossed) ctx.cycleCounter++;
   }
   // SHA/SHX/SHY/TAS store (value AND (base address high byte + 1)), where the
   // base is the address before indexing. On a page crossing the stored value
@@ -963,14 +897,14 @@
     opCMP,
     opCPX,
     opCPY,
-    opBCC,
-    opBCS,
-    opBEQ,
-    opBMI,
-    opBNE,
-    opBPL,
-    opBVC,
-    opBVS,
+    opBranch, // BCC
+    opBranch, // BCS
+    opBranch, // BEQ
+    opBranch, // BMI
+    opBranch, // BNE
+    opBranch, // BPL
+    opBranch, // BVC
+    opBranch, // BVS
     opBRK,
     opJMP,
     opJSR,
@@ -1012,17 +946,26 @@
     opTAS,
     opKIL,
   ];
+  const AT_INDIRECT_INDEXED = 6;
+  const AT_RELATIVE = 11;
   const CODE_TABLE = CpuTables.buildCodeTable();
   const OPCODE_ADDRESS_FUNCS = new Array(256);
   const OPCODE_EXEC_FUNCS = new Array(256);
   const OPCODE_BASE_CYCLES = new Uint8Array(256);
   const OPCODE_IS_UNSUPPORTED = new Uint8Array(256);
+  const OPCODE_IS_BRANCH = new Uint8Array(256);
+  // Indexed reads need another cycle when the index crosses a page; stores and
+  // read-modify-write instructions always take it (AHRM 3.5).
+  const OPCODE_PAGE_CROSS_CYCLE = new Uint8Array(256);
 
   for (let i = 0; i < 256; i++) {
     const meta = CODE_TABLE[i];
     OPCODE_ADDRESS_FUNCS[i] = ADDRESS_FUNCS[meta.addressType];
     OPCODE_EXEC_FUNCS[i] = OPCODE_FUNCS[meta.opcodeId];
     OPCODE_BASE_CYCLES[i] = meta.cycles & 0xff;
+    OPCODE_IS_BRANCH[i] = meta.addressType === AT_RELATIVE ? 1 : 0;
+    OPCODE_PAGE_CROSS_CYCLE[i] =
+      meta.cycles === (meta.addressType === AT_INDIRECT_INDEXED ? 5 : 4) ? 1 : 0;
     // KIL (78) jams the CPU like real hardware; the fault hook still reports it
     // so debuggers and the automation layer can detect the crash.
     OPCODE_IS_UNSUPPORTED[i] = meta.opcodeId === 56 || meta.opcodeId === 78 ? 1 : 0;
@@ -1048,46 +991,40 @@
     return !!ctx.breakRun;
   }
 
-  function executeOne(ctx) {
-    // A KIL opcode jams the CPU: no fetches and no interrupts until reset.
-    if (ctx.halted) {
-      ctx.cycleCounter++;
-      return;
-    }
-    if (ctx.cycleCounter < ctx.stallCycleCounter) {
-      ctx.cycleCounter++;
-      return;
-    }
+  // Branch opcodes are %ffv10000: ff selects the flag, v the value it must have.
+  const BRANCH_FLAGS = [FLAG_N, FLAG_V, FLAG_C, FLAG_Z];
 
+  function isBranchTaken(ps, opcode) {
+    return hasFlag(ps, BRANCH_FLAGS[opcode >> 6]) === ((opcode & 0x20) !== 0);
+  }
+
+  // Decodes the instruction at PC and returns its cycles. PC keeps pointing at
+  // the opcode until the instruction completes.
+  function decodeInstruction(ctx) {
     const cpu = ctx.cpu;
-    const ram = ctx.ram;
+    const pc = cpu.pc & 0xffff;
+    const opcode = ctx.ram[pc] & 0xff;
+    let cycles = OPCODE_BASE_CYCLES[opcode];
 
-    if (servicePendingInterrupts(ctx)) return;
-
-    const hook = ctx.pcHooks[cpu.pc];
-    if (hook && hook(ctx)) {
-      return;
-    }
-
-    const opcode = ram[cpu.pc & 0xffff] & 0xff;
-    if (onIllegalOpcode(ctx, opcode)) return;
-    ctx.currentInstructionPc = cpu.pc & 0xffff;
-    ctx.currentOpcode = opcode & 0xff;
-    ctx.currentInstructionCycles = OPCODE_BASE_CYCLES[opcode] | 0;
-    cpu.pc = (cpu.pc + 1) & 0xffff;
-
+    ctx.pending = PENDING_INSTRUCTION;
+    ctx.currentInstructionPc = pc;
+    ctx.currentOpcode = opcode;
     ctx.accessFunctionOverride = null;
     ctx.accessFunction = null;
     ctx.accessMode = ACCESS_MODE_FN;
     ctx.pageCrossed = 0;
+    ctx.branchTaken = false;
+    ctx.interruptPollCycle = 1;
 
+    cpu.pc = (pc + 1) & 0xffff;
     OPCODE_ADDRESS_FUNCS[opcode](ctx);
+    ctx.nextPc = cpu.pc;
+    cpu.pc = pc;
 
     if (ctx.accessFunctionOverride) {
       ctx.accessFunction = ctx.accessFunctionOverride;
     } else {
-      const addr = ctx.accessAddress & 0xffff;
-      const accessFn = ctx.accessFunctionList[addr];
+      const accessFn = ctx.accessFunctionList[ctx.accessAddress & 0xffff];
       if (accessFn === ramAccess) {
         ctx.accessMode = ACCESS_MODE_RAM;
       } else if (accessFn === romAccess) {
@@ -1097,148 +1034,241 @@
       }
     }
 
-    OPCODE_EXEC_FUNCS[opcode](ctx);
+    if (OPCODE_IS_BRANCH[opcode]) {
+      if (isBranchTaken(cpu.ps, opcode)) {
+        const target = ctx.nextPc + signed8(ctx.ram[ctx.accessAddress]);
+        ctx.branchTaken = true;
+        cycles++;
+        // A taken branch does not poll the interrupts during its extra
+        // cycle, so the next instruction still runs.
+        if ((target ^ ctx.nextPc) & 0xff00) cycles++;
+        else ctx.interruptPollCycle = 2;
+      }
+    } else if (ctx.pageCrossed && OPCODE_PAGE_CROSS_CYCLE[opcode]) {
+      cycles++;
+    }
+    return cycles;
+  }
 
-    ctx.cycleCounter += OPCODE_BASE_CYCLES[opcode];
+  // Starts the next instruction or interrupt sequence and reserves its
+  // cycles. Returns false when a hook took its place.
+  function begin(ctx) {
+    const cpu = ctx.cpu;
+    const vector = ctx.nextInterruptVector;
+    if (vector) {
+      ctx.nextInterruptVector = 0;
+      beginInterrupt(ctx, vector, 0, cpu.pc);
+      return true;
+    }
+
+    const hook = ctx.pcHooks[cpu.pc];
+    if (hook && hook(ctx)) return false;
+
+    const opcode = ctx.ram[cpu.pc & 0xffff] & 0xff;
+    if (onIllegalOpcode(ctx, opcode)) return false;
+
+    ctx.currentInstructionCycle = ctx.cycleCounter;
+    if (opcode === OPCODE_BRK) {
+      // BRK is not maskable by I; it vectors like an IRQ with B=1 and pushes
+      // PC+2.
+      ctx.currentInstructionPc = cpu.pc & 0xffff;
+      ctx.currentOpcode = opcode;
+      beginInterrupt(ctx, IRQ_VECTOR, 1, cpu.pc + 2);
+    } else {
+      ctx.cycleCounter += decodeInstruction(ctx);
+    }
+    return true;
+  }
+
+  // The registers have not changed since the instruction began.
+  function traceInstruction(ctx) {
+    const cpu = ctx.cpu;
+    ctx.instructionTraceHook(
+      {
+        pc: ctx.currentInstructionPc,
+        a: cpu.a & 0xff,
+        x: cpu.x & 0xff,
+        y: cpu.y & 0xff,
+        sp: cpu.sp & 0xff,
+        p: getPs(ctx) & 0xff,
+        cycles: ctx.currentInstructionCycle >>> 0,
+      },
+      ctx,
+    );
+  }
+
+  function complete(ctx) {
+    const isInterrupt = ctx.pending === PENDING_INTERRUPT;
+    ctx.pending = PENDING_NONE;
+
+    if (isInterrupt && !ctx.interruptBreakFlag) {
+      completeInterrupt(ctx);
+      return;
+    }
+
+    if (typeof ctx.instructionTraceHook === "function") traceInstruction(ctx);
+    if (isInterrupt) {
+      completeInterrupt(ctx);
+    } else {
+      ctx.cpu.pc = ctx.nextPc;
+      OPCODE_EXEC_FUNCS[ctx.currentOpcode](ctx);
+    }
     ctx.instructionCounter = (ctx.instructionCounter + 1) >>> 0;
   }
 
-  function run(ctx, cycleTarget) {
-    const cpu = ctx.cpu;
-    const ram = ctx.ram;
-    const accessFunctionList = ctx.accessFunctionList;
-    const pcHooks = ctx.pcHooks;
-    let cycles = ctx.cycleCounter;
-    while (cycles < cycleTarget) {
-      if (ctx.breakRun) {
-        ctx.breakRun = false;
-        break;
+  function busCycle(ctx, cycle) {
+    // A KIL opcode jams the CPU: no fetches and no interrupts until reset.
+    if (ctx.halted) {
+      if (ctx.cycleCounter <= cycle) ctx.cycleCounter = cycle + 1;
+      return;
+    }
+
+    if (ctx.pending === PENDING_NONE) {
+      if (ctx.cycleCounter > cycle) return;
+      // The debugger stopped the CPU in the middle of a line.
+      if (ctx.breakRun || ctx.instructionCounter === ctx.stopAtInstruction) return;
+      ctx.cycleCounter = cycle;
+    }
+
+    if (cycle >= ctx.haltStartCycle && cycle < ctx.haltEndCycle) {
+      ctx.cycleCounter++;
+      return;
+    }
+
+    if (ctx.pending === PENDING_NONE && !begin(ctx)) return;
+
+    const cyclesLeft = ctx.cycleCounter - cycle;
+    if (ctx.pending === PENDING_INTERRUPT) {
+      // The entry sequence does not poll for interrupts, so the first handler
+      // instruction always runs. An NMI that was detected before the vector
+      // is chosen takes the sequence over, one that arrives in that same
+      // cycle is lost (AHRM 3.4, 4.8).
+      if (cyclesLeft === 3) {
+        if (ctx.nmiDetected) ctx.interruptVector = NMI_VECTOR;
+        ctx.nmiPending = 0;
       }
+    } else if (cyclesLeft === ctx.interruptPollCycle) {
+      // Polled before the instruction changes P, so CLI, SEI and PLP take
+      // effect one instruction later. RTI has already pulled P by then
+      // (AHRM 3.4).
+      const ps =
+        ctx.currentOpcode === OPCODE_RTI
+          ? ctx.ram[0x100 + ((ctx.cpu.sp + 1) & 0xff)]
+          : ctx.cpu.ps;
+      pollInterrupts(ctx, hasFlag(ps, FLAG_I));
+    }
+
+    if (cyclesLeft === 1) complete(ctx);
+  }
+
+  // Reads an address the way the CPU does, for the other bus masters.
+  function read(ctx, address) {
+    const accessAddress = ctx.accessAddress;
+    ctx.accessAddress = address;
+    const value = ctx.accessFunctionList[address](ctx, null) & 0xff;
+    ctx.accessAddress = accessAddress;
+    return value;
+  }
+
+  // The byte on the CPU's bus in a cycle that has not been clocked yet: the
+  // instruction's own bytes, then the byte it accesses. Stack and dummy
+  // accesses are not told apart.
+  function busByte(ctx, cycle) {
+    const pc = ctx.cpu.pc;
+    const cyclesLeft = ctx.cycleCounter - cycle;
+    if (ctx.pending !== PENDING_INSTRUCTION) return ctx.ram[pc];
+    if (ctx.nextPc === ((pc + 1) & 0xffff)) return ctx.ram[ctx.nextPc];
+    if (cyclesLeft === 1) return read(ctx, ctx.accessAddress & 0xffff);
+    return ctx.ram[(cyclesLeft === 2 ? ctx.nextPc - 1 : pc + 1) & 0xffff];
+  }
+
+  // One machine cycle; dma tells that ANTIC has the bus. The interrupt inputs
+  // are watched in every cycle, so an NMI that arrives while DMA or WSYNC
+  // stretches the last cycle of an instruction is taken right after it
+  // (AHRM 4.9).
+  function clock(ctx, cycle, dma) {
+    if (!dma) busCycle(ctx, cycle);
+    ctx.nmiDetected = ctx.nmiPending;
+    ctx.irqDetected = ctx.irqPending;
+  }
+
+  // Runs one instruction or interrupt sequence at once, without the beam
+  // clock. The machine only does this to catch up after the debugger stopped
+  // it in the middle of a line.
+  function executeOne(ctx) {
+    if (ctx.halted) {
+      ctx.cycleCounter++;
+      return;
+    }
+
+    if (ctx.pending === PENDING_NONE) {
+      if (
+        ctx.cycleCounter >= ctx.haltStartCycle &&
+        ctx.cycleCounter < ctx.haltEndCycle
+      ) {
+        ctx.cycleCounter = ctx.haltEndCycle;
+        return;
+      }
+      if (!ctx.nextInterruptVector) {
+        ctx.nmiDetected = ctx.nmiPending;
+        ctx.irqDetected = ctx.irqPending;
+        pollInterrupts(ctx, hasFlag(ctx.cpu.ps, FLAG_I));
+      }
+      if (!begin(ctx)) return;
+    }
+    complete(ctx);
+  }
+
+  function run(ctx, cycleTarget) {
+    while (
+      ctx.cycleCounter < cycleTarget &&
+      !ctx.breakRun &&
+      ctx.instructionCounter !== ctx.stopAtInstruction
+    ) {
+      // The event function draws whole scan lines and clocks the CPU with
+      // them; instructions run here only when no event is due.
       if (
         ctx.ioCycleTimedEventFunction &&
         ctx.cycleCounter >= ctx.ioCycleTimedEventCycle
       ) {
         ctx.ioCycleTimedEventFunction(ctx);
-      }
-
-      if (ctx.halted) {
-        // Jammed CPU: let the clock (and the timed I/O events) keep running.
-        let haltTarget = cycleTarget;
-        if (
-          ctx.ioCycleTimedEventFunction &&
-          ctx.ioCycleTimedEventCycle < haltTarget
-        ) {
-          haltTarget = ctx.ioCycleTimedEventCycle;
-        }
-        if (haltTarget <= ctx.cycleCounter) haltTarget = ctx.cycleCounter + 1;
-        ctx.cycleCounter = haltTarget;
-        cycles = haltTarget;
-        continue;
-      }
-
-      if (ctx.cycleCounter >= ctx.stallCycleCounter) {
-        if (servicePendingInterrupts(ctx)) {
-          cycles = ctx.cycleCounter;
-          continue;
-        }
-
-        const hook = pcHooks[cpu.pc];
-        if (hook && hook(ctx)) {
-          if (ctx.breakRun) {
-            ctx.breakRun = false;
-            break;
-          }
-          cycles = ctx.cycleCounter;
-          continue;
-        }
-
-        const opcode = ram[cpu.pc & 0xffff] & 0xff;
-        if (onIllegalOpcode(ctx, opcode)) {
-          if (ctx.breakRun) {
-            ctx.breakRun = false;
-            break;
-          }
-          cycles = ctx.cycleCounter;
-          continue;
-        }
-        const traceHook = ctx.instructionTraceHook;
-        let traceState = null;
-        if (typeof traceHook === "function") {
-          traceState = {
-            pc: cpu.pc & 0xffff,
-            a: cpu.a & 0xff,
-            x: cpu.x & 0xff,
-            y: cpu.y & 0xff,
-            sp: cpu.sp & 0xff,
-            p: getPs(ctx) & 0xff,
-            cycles: ctx.cycleCounter >>> 0,
-          };
-        }
-        ctx.currentInstructionPc = cpu.pc & 0xffff;
-        ctx.currentOpcode = opcode & 0xff;
-        ctx.currentInstructionCycles = OPCODE_BASE_CYCLES[opcode] | 0;
-        let nextEvent = cycleTarget;
-        if (
-          ctx.ioCycleTimedEventFunction &&
-          ctx.ioCycleTimedEventCycle < nextEvent
-        ) {
-          nextEvent = ctx.ioCycleTimedEventCycle;
-        }
-        if (ctx.stallCycleCounter < nextEvent) nextEvent = ctx.stallCycleCounter;
-        if (
-          nextEvent > ctx.cycleCounter &&
-          ctx.cycleCounter + OPCODE_BASE_CYCLES[opcode] > nextEvent
-        ) {
-          ctx.cycleCounter = nextEvent;
-          cycles = nextEvent;
-          continue;
-        }
-        cpu.pc = (cpu.pc + 1) & 0xffff;
-
-        ctx.accessFunctionOverride = null;
-        ctx.accessFunction = null;
-        ctx.accessMode = ACCESS_MODE_FN;
-        ctx.pageCrossed = 0;
-
-        OPCODE_ADDRESS_FUNCS[opcode](ctx);
-
-        if (ctx.accessFunctionOverride) {
-          ctx.accessFunction = ctx.accessFunctionOverride;
-        } else {
-          const addr = ctx.accessAddress & 0xffff;
-          const accessFn = accessFunctionList[addr];
-          if (accessFn === ramAccess) {
-            ctx.accessMode = ACCESS_MODE_RAM;
-          } else if (accessFn === romAccess) {
-            ctx.accessMode = ACCESS_MODE_ROM;
-          } else {
-            ctx.accessFunction = accessFn;
-          }
-        }
-
-        OPCODE_EXEC_FUNCS[opcode](ctx);
-
-        ctx.cycleCounter += OPCODE_BASE_CYCLES[opcode];
-        ctx.instructionCounter = (ctx.instructionCounter + 1) >>> 0;
-        if (traceState && typeof traceHook === "function") {
-          traceHook(traceState, ctx);
-        }
-        cycles = ctx.cycleCounter;
       } else {
-        let stallTarget = ctx.stallCycleCounter;
-        if (stallTarget > cycleTarget) stallTarget = cycleTarget;
-        if (
-          ctx.ioCycleTimedEventFunction &&
-          ctx.ioCycleTimedEventCycle < stallTarget
-        ) {
-          stallTarget = ctx.ioCycleTimedEventCycle;
-        }
-        if (stallTarget <= ctx.cycleCounter) stallTarget = ctx.cycleCounter + 1;
-        ctx.cycleCounter = stallTarget;
-        cycles = stallTarget;
+        executeOne(ctx);
       }
     }
+    ctx.breakRun = false;
     return ctx.cycleCounter;
+  }
+
+  // The part of an unfinished instruction that a snapshot has to keep. The
+  // decoded operands are rebuilt from the registers and memory.
+  function exportExecutionState(ctx) {
+    return {
+      pending: ctx.pending,
+      nextPc: ctx.nextPc,
+      nextInterruptVector: ctx.nextInterruptVector,
+      interruptVector: ctx.interruptVector,
+      interruptBreakFlag: ctx.interruptBreakFlag,
+      nmiDetected: ctx.nmiDetected,
+      irqDetected: ctx.irqDetected,
+      haltStartCycle: ctx.haltStartCycle,
+      haltEndCycle: ctx.haltEndCycle,
+    };
+  }
+
+  // Call this after the registers, memory and banking are restored.
+  function importExecutionState(ctx, state) {
+    const source = state || {};
+    ctx.pending = source.pending | 0;
+    ctx.nextPc = source.nextPc & 0xffff;
+    ctx.nextInterruptVector = source.nextInterruptVector & 0xffff;
+    ctx.interruptVector = source.interruptVector & 0xffff;
+    ctx.interruptBreakFlag = source.interruptBreakFlag | 0;
+    ctx.nmiDetected = source.nmiDetected | 0;
+    ctx.irqDetected = source.irqDetected | 0;
+    ctx.haltStartCycle = +source.haltStartCycle || 0;
+    ctx.haltEndCycle = +source.haltEndCycle || 0;
+    if (ctx.pending === PENDING_INSTRUCTION) decodeInstruction(ctx);
   }
 
   function setPcHook(ctx, addr, fn) {
@@ -1261,9 +1291,12 @@
     nmi: nmi,
     reset: reset,
     run: run,
+    clock: clock,
+    busByte: busByte,
+    read: read,
     executeOne: executeOne,
-    stall: stall,
-    stealDma: stealDma,
+    exportExecutionState: exportExecutionState,
+    importExecutionState: importExecutionState,
     setPcHook: setPcHook,
     clearPcHook: clearPcHook,
     setMemoryWriteHook: setMemoryWriteHook,

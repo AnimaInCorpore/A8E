@@ -2,133 +2,110 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#2a201a" />
     <title>jsA8E</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
-        <div class="titleRow">
-          <a href="https://github.com/AnimaInCorpore/A8E" class="title" target="_blank" rel="noopener noreferrer">jsA8E</a>
-          <span class="brandHelp" tabindex="0" role="button" aria-label="Show emulator credits">
-            <i class="fa-regular fa-circle-question" aria-hidden="true"></i>
-            <span class="brandTooltip" role="tooltip">
-              <strong>jsA8E - Atari 800 XL Emulator</strong><br />
-              <img src="a8e.webp" alt="A8E Logo" style="max-width: 100%; height: auto;"><br />
-              <em>Emulator by Sascha Springer • CRT Shader by Timothy Lottes</em><br />
-              <em id="buildVersionLine" class="tt-meta">Build version: loading...</em><br />
-              <em class="tt-meta">JavaScript port developed with AI assistance</em>
+        <a href="https://github.com/AnimaInCorpore/A8E" class="title" target="_blank" rel="noopener noreferrer">jsA8E</a>
+        <details class="help" id="help">
+          <summary class="btn icon-btn btn-quiet" title="Help and credits" aria-label="Help and credits"><svg class="icon" aria-hidden="true"><use href="icons.svg#help"></use></svg></summary>
+          <div class="help-panel" tabindex="0" role="region" aria-label="Help and credits">
+            <strong>jsA8E - Atari 800 XL Emulator</strong>
+            <img src="a8e.webp" alt="A8E logo" loading="lazy" />
+            <p>Emulator by Sascha Springer • CRT Shader by Timothy Lottes</p>
+            <p id="buildVersionLine">Build version: loading...</p>
+            <p>JavaScript port developed with AI assistance</p>
 
-              <div class="tt-section">
-                <span class="tt-heading">Keyboard</span>
-                Type normally on the Atari keyboard. Use Ctrl and Shift as modifiers.
-              </div>
+            <h2>Keyboard</h2>
+            <p>Type normally on the Atari keyboard. Use Ctrl and Shift as modifiers.</p>
 
-              <div class="tt-section">
-                <span class="tt-heading">Joystick</span>
-                <div class="tt-row"><span class="tt-key">Arrow Keys</span> Direction</div>
-                <div class="tt-row"><span class="tt-key">Shift + Arrows</span> Atari cursor keys</div>
-                <div class="tt-row"><span class="tt-key">Left Alt</span> Fire button</div>
-                <div class="tt-row"><span class="tt-key">Right Alt</span> Trigger 2</div>
-              </div>
+            <h2>Joystick</h2>
+            <dl>
+              <div><dt>Arrow Keys</dt><dd>Direction</dd></div>
+              <div><dt>Shift + Arrows</dt><dd>Atari cursor keys</dd></div>
+              <div><dt>Left Alt</dt><dd>Fire button</dd></div>
+              <div><dt>Right Alt</dt><dd>Trigger 2</dd></div>
+            </dl>
 
-              <div class="tt-section">
-                <span class="tt-heading">Console Keys</span>
-                <div class="tt-row"><span class="tt-key">F2</span> OPTION</div>
-                <div class="tt-row"><span class="tt-key">F3</span> SELECT</div>
-                <div class="tt-row"><span class="tt-key">F4</span> START</div>
-                <div class="tt-row"><span class="tt-key">F5</span> RESET</div>
-                <div class="tt-row"><span class="tt-key">F8</span> BREAK</div>
-              </div>
+            <h2>Console Keys</h2>
+            <dl>
+              <div><dt>F1</dt><dd>HELP</dd></div>
+              <div><dt>F2</dt><dd>OPTION</dd></div>
+              <div><dt>F3</dt><dd>SELECT</dd></div>
+              <div><dt>F4</dt><dd>START</dd></div>
+              <div><dt>F5</dt><dd>RESET</dd></div>
+              <div><dt>F8</dt><dd>BREAK</dd></div>
+              <div><dt>F11</dt><dd>Display fullscreen</dd></div>
+            </dl>
 
-              <div class="tt-section">
-                <span class="tt-heading">Assembler</span>
-                <div class="tt-row"><span class="tt-key">Ctrl+S</span> Save source</div>
-                <div class="tt-row"><span class="tt-key">Ctrl+Shift+B</span> Assemble</div>
-                <div class="tt-row"><span class="tt-key">Ctrl+Enter</span> Run</div>
-              </div>
+            <h2>Assembler</h2>
+            <dl>
+              <div><dt>Ctrl+S</dt><dd>Save source</dd></div>
+              <div><dt>Ctrl+Shift+B</dt><dd>Assemble</dd></div>
+              <div><dt>Ctrl+Enter</dt><dd>Run</dd></div>
+            </dl>
 
-              <div class="tt-section">
-                <span class="tt-heading">Status Icons</span>
-                <div class="tt-icons">
-                  <span class="tt-icon"><i class="fa-solid fa-circle-xmark"></i> not loaded</span>
-                  <span class="tt-icon"><i class="fa-solid fa-circle-check"></i> loaded</span>
-                </div>
-              </div>
-
-              <div class="tt-section">
-                <span class="tt-heading">Menu Icons</span>
-                <div class="tt-icons">
-                  <span class="tt-icon"><i class="fa-solid fa-floppy-disk"></i> load disk</span>
-                  <span class="tt-icon"><i class="fa-solid fa-play"></i>/<i class="fa-solid fa-pause"></i> run/pause</span>
-                  <span class="tt-icon"><i class="fa-solid fa-rotate-right"></i> reset</span>
-                  <span class="tt-icon"><i class="fa-solid fa-volume-high"></i>/<i class="fa-solid fa-volume-xmark"></i> audio</span>
-                  <span class="tt-icon"><i class="fa-solid fa-chevron-down"></i>/<i class="fa-solid fa-chevron-up"></i> more controls</span>
-                  <span class="tt-icon"><i class="fa-solid fa-expand"></i>/<i class="fa-solid fa-compress"></i> display fullscreen</span>
-                  <span class="tt-icon"><i class="fa-solid fa-window-maximize"></i>/<i class="fa-solid fa-compress"></i> workspace fullscreen</span>
-                  <span class="tt-icon"><span class="fa-layers fa-fw turbo-stack"><i class="fa-solid fa-microchip"></i><i class="fa-solid fa-forward-fast turbo-badge" style="display: inline-block;"></i></span> CPU turbo</span>
-                  <span class="tt-icon"><span class="fa-layers fa-fw turbo-stack"><i class="fa-solid fa-floppy-disk"></i><i class="fa-solid fa-forward-fast turbo-badge" style="display: inline-block;"></i></span> SIO turbo</span>
-                  <span class="tt-icon"><i class="fa-solid fa-gamepad"></i>/<span class="fa-layers fa-fw joystick-stack"><i class="fa-solid fa-gamepad"></i><i class="fa-solid fa-slash joystick-off-mark"></i></span> joystick</span>
-                  <span class="tt-icon"><i class="fa-solid fa-keyboard"></i>/<span class="fa-layers fa-fw keyboard-stack"><i class="fa-solid fa-keyboard"></i><i class="fa-solid fa-slash keyboard-off-mark"></i></span> keyboard</span>
-                  <span class="tt-icon"><i class="fa-solid fa-language"></i> key map</span>
-                  <span class="tt-icon"><i class="fa-solid fa-hand-point-down"></i> Option on Start</span>
-                  <span class="tt-icon"><i class="fa-solid fa-folder-open"></i> HostFS</span>
-                  <span class="tt-icon"><i class="fa-solid fa-file-code"></i> assembler</span>
-                  <span class="tt-icon"><i class="fa-solid fa-camera-retro"></i> snapshots</span>
-                </div>
-              </div>
-            </span>
-          </span>
-        </div>
+            <h2>Icons</h2>
+            <p>A lit button is switched on, or its panel is open.</p>
+            <ul class="help-icons">
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#not-loaded"></use></svg> not loaded</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#loaded"></use></svg> loaded</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg><svg class="icon" aria-hidden="true"><use href="icons.svg#pause"></use></svg> run / pause</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#reset"></use></svg> reset</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#volume"></use></svg><svg class="icon" aria-hidden="true"><use href="icons.svg#volume-off"></use></svg> audio</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#joystick"></use></svg> joystick</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#keyboard"></use></svg> keyboard</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"></use></svg><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-up"></use></svg> more controls</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#expand"></use></svg> display fullscreen</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#workspace"></use></svg> workspace fullscreen</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#cpu"></use></svg> CPU turbo</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#disk"></use></svg> SIO turbo</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#keymap"></use></svg> key map</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#option"></use></svg> Option on Start</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#folder"></use></svg> HostFS</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#code"></use></svg> assembler</li>
+              <li><svg class="icon" aria-hidden="true"><use href="icons.svg#camera"></use></svg> snapshots</li>
+            </ul>
+          </div>
+        </details>
       </div>
+
       <div class="controls">
         <div class="controlsPrimary">
-          <div class="primaryControls">
-            <label class="fileBtn fileBtnPrimary" title="Load an ATR disk image, XEX executable, or ZIP archive containing ATR/XEX into drive 1. Status icon: red cross means no disk loaded, green check means disk loaded.">
-              <input type="file" id="disk1" accept=".atr,.xex,.zip,application/zip,application/octet-stream" />
-              <span><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Load Disk <i id="diskStatus" class="fa-solid fa-circle-xmark status-icon"></i></span>
-            </label>
-            <div class="iconControls iconControlsPrimary">
-              <button id="btnStart" class="primaryIconBtn" title="Start emulation and run the loaded Atari system." aria-label="Start emulation and run the loaded Atari system."><i class="fa-solid fa-play"></i></button>
-              <button id="btnReset" class="primaryIconBtn" disabled title="Reset the emulated Atari to its startup state while keeping the loaded files." aria-label="Reset the emulated Atari to its startup state while keeping the loaded files."><i class="fa-solid fa-rotate-right"></i></button>
-              <button id="btnAudio" class="toggle-btn active primaryIconBtn" title="Toggle emulator audio output on or off." aria-label="Toggle emulator audio output on or off.">
-                <i class="fa-solid fa-volume-high audio-on"></i>
-                <i class="fa-solid fa-volume-xmark audio-off"></i>
-              </button>
-            </div>
-          </div>
-          <button
-            id="btnControlsCollapse"
-            class="toolbarCollapseBtn"
-            type="button"
-            title="Expand the secondary toolbar controls."
-            aria-label="Expand the secondary toolbar controls."
-            aria-expanded="false"
-            aria-controls="secondaryControls"
-          >
-            <i class="fa-solid fa-chevron-down"></i>
-          </button>
+          <label class="fileBtn" title="Load an ATR disk image, XEX executable, or ZIP archive containing ATR/XEX into drive 1.">
+            <input type="file" id="disk1" accept=".atr,.xex,.zip,application/zip,application/octet-stream" />
+            <span class="btn"><svg class="icon" aria-hidden="true"><use href="icons.svg#disk"></use></svg> Load Disk <svg id="diskStatus" class="icon status-icon" role="img" aria-label="not loaded"><use href="icons.svg#not-loaded"></use></svg></span>
+          </label>
+          <button type="button" id="btnStart" class="btn icon-btn" title="Start emulation and run the loaded Atari system." aria-label="Start emulation and run the loaded Atari system." disabled><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg></button>
+          <button type="button" id="btnReset" class="btn icon-btn" title="Reset the emulated Atari to its startup state while keeping the loaded files." aria-label="Reset the emulated Atari to its startup state while keeping the loaded files." disabled><svg class="icon" aria-hidden="true"><use href="icons.svg#reset"></use></svg></button>
+          <button type="button" id="btnAudio" class="btn icon-btn toggle-btn active" title="Toggle emulator audio output on or off." aria-label="Audio output" aria-pressed="true"><svg class="icon when-on" aria-hidden="true"><use href="icons.svg#volume"></use></svg><svg class="icon when-off" aria-hidden="true"><use href="icons.svg#volume-off"></use></svg></button>
+          <button type="button" id="btnJoystick" class="btn icon-btn toggle-btn" title="Show the on-screen joystick controls." aria-label="On-screen joystick" aria-expanded="false" aria-controls="joystickPanel"><svg class="icon" aria-hidden="true"><use href="icons.svg#joystick"></use></svg><svg class="icon icon-slash when-off" aria-hidden="true"><use href="icons.svg#slash"></use></svg></button>
+          <button type="button" id="btnKeyboard" class="btn icon-btn toggle-btn active" title="Hide the on-screen keyboard controls." aria-label="On-screen keyboard" aria-expanded="true" aria-controls="keyboardPanel"><svg class="icon" aria-hidden="true"><use href="icons.svg#keyboard"></use></svg><svg class="icon icon-slash when-off" aria-hidden="true"><use href="icons.svg#slash"></use></svg></button>
+          <button type="button" id="btnControlsCollapse" class="btn icon-btn btn-quiet" title="Expand the secondary toolbar controls." aria-label="More controls" aria-expanded="false" aria-controls="secondaryControls"><svg class="icon" aria-hidden="true"><use href="icons.svg#chevron-down"></use></svg></button>
         </div>
+
         <div id="secondaryControls" class="controlsSecondary" hidden>
-          <label class="fileBtn fileBtnPrimary" title="Load the Atari XL operating system ROM (ATARIXL.ROM). This file is required for a normal boot. Status icon: red cross means not loaded, green check means loaded.">
+          <label class="fileBtn" title="Load the Atari XL operating system ROM (ATARIXL.ROM). This file is required for a normal boot.">
             <input type="file" id="romOs" accept=".rom,application/octet-stream" />
-            <span>ATARIXL.ROM <i id="romOsStatus" class="fa-solid fa-circle-xmark status-icon"></i></span>
+            <span class="btn">ATARIXL.ROM <svg id="romOsStatus" class="icon status-icon" role="img" aria-label="not loaded"><use href="icons.svg#not-loaded"></use></svg></span>
           </label>
-          <label class="fileBtn fileBtnPrimary" title="Load the Atari BASIC ROM (ATARIBAS.ROM). Keep this loaded for BASIC programs; disable with Option on Start when software requires BASIC off. Status icon: red cross means not loaded, green check means loaded.">
+          <label class="fileBtn" title="Load the Atari BASIC ROM (ATARIBAS.ROM). Keep this loaded for BASIC programs; disable with Option on Start when software requires BASIC off.">
             <input type="file" id="romBasic" accept=".rom,application/octet-stream" />
-            <span>ATARIBAS.ROM <i id="romBasicStatus" class="fa-solid fa-circle-xmark status-icon"></i></span>
+            <span class="btn">ATARIBAS.ROM <svg id="romBasicStatus" class="icon status-icon" role="img" aria-label="not loaded"><use href="icons.svg#not-loaded"></use></svg></span>
           </label>
-          <label class="toolbarSelect" title="Video standard: PAL (312 lines, 50 Hz) or NTSC (262 lines, 60 Hz). Switching reloads the page, so mounted disks are unloaded.">
+          <label class="field" title="Video standard: PAL (312 lines, 50 Hz) or NTSC (262 lines, 60 Hz). Switching reloads the page, so mounted disks are unloaded.">
             <span>Video</span>
             <select id="videoStandardSelect" aria-label="Video standard">
               <option value="pal">PAL</option>
               <option value="ntsc">NTSC</option>
             </select>
           </label>
-          <label class="toolbarSelect" title="Memory: 64K or an extended memory configuration from AHRM 2.7. Changing it restarts the machine; mounted disks stay loaded.">
+          <label class="field" title="Memory: 64K or an extended memory configuration from AHRM 2.7. Changing it restarts the machine; mounted disks stay loaded.">
             <span>Memory</span>
             <select id="memoryExpansionSelect" aria-label="Memory expansion">
               <option value="none">64K</option>
@@ -141,350 +118,317 @@
               <option value="rambo-1088k">1088K (RAMBO)</option>
             </select>
           </label>
-          <div class="iconControls iconControlsSecondary">
-            <button id="btnFullscreen" title="Enter fullscreen mode for the emulator display area." aria-label="Enter fullscreen mode for the emulator display area."><i class="fa-solid fa-expand"></i></button>
-            <button id="btnAppFullscreen" title="Enter fullscreen mode for the complete emulator workspace." aria-label="Enter fullscreen mode for the complete emulator workspace."><i class="fa-solid fa-window-maximize"></i></button>
-            <button id="btnTurbo" class="toggle-btn" title="Toggle CPU turbo mode to run emulation faster than normal speed." aria-label="Toggle CPU turbo mode to run emulation faster than normal speed.">
-              <span class="fa-layers fa-fw turbo-stack">
-                <i class="fa-solid fa-microchip"></i>
-                <i class="fa-solid fa-forward-fast turbo-badge"></i>
-              </span>
-            </button>
-            <button id="btnSioTurbo" class="toggle-btn active" title="Toggle SIO turbo mode. This accelerates only SIO disk transfer timing and does not speed up overall CPU execution." aria-label="Toggle SIO turbo mode. This accelerates only SIO disk transfer timing and does not speed up overall CPU execution.">
-              <span class="fa-layers fa-fw turbo-stack">
-                <i class="fa-solid fa-floppy-disk"></i>
-                <i class="fa-solid fa-forward-fast turbo-badge"></i>
-              </span>
-            </button>
-            <button id="btnJoystick" class="toggle-btn" title="Show the on-screen joystick controls." aria-label="Show the on-screen joystick controls.">
-              <span class="fa-layers fa-fw joystick-stack">
-                <i class="fa-solid fa-gamepad"></i>
-                <i class="fa-solid fa-slash joystick-off-mark"></i>
-              </span>
-            </button>
-            <button id="btnKeyboard" class="toggle-btn active" title="Hide the on-screen keyboard controls." aria-label="Hide the on-screen keyboard controls.">
-              <span class="fa-layers fa-fw keyboard-stack">
-                <i class="fa-solid fa-keyboard"></i>
-                <i class="fa-solid fa-slash keyboard-off-mark"></i>
-              </span>
-            </button>
-            <button id="btnKeyboardMap" class="toggle-btn active" title="Keyboard mapping: translated symbols for local layouts (recommended for BASIC typing)." aria-label="Keyboard mapping: translated symbols for local layouts (recommended for BASIC typing).">
-              <i class="fa-solid fa-language"></i>
-            </button>
-            <button id="btnOptionOnStart" class="toggle-btn active" title="Toggle Option on Start. When enabled, OPTION is held during boot to disable BASIC ROM mapping for software that requires BASIC off." aria-label="Toggle Option on Start. When enabled, OPTION is held during boot to disable BASIC ROM mapping for software that requires BASIC off.">
-              <i class="fa-solid fa-hand-point-down"></i>
-            </button>
-            <button id="btnHostFs" class="toggle-btn" title="Toggle H: device file manager. Upload files here to access them from the emulated Atari via the H: device." aria-label="Toggle H: device file manager.">
-              <i class="fa-solid fa-folder-open"></i>
-            </button>
-            <button id="btnAssembler" class="toggle-btn" title="Toggle assembler editor. Read and write source files on HostFS (H:) and assemble executable XEX files to HostFS." aria-label="Toggle assembler editor panel.">
-              <i class="fa-solid fa-file-code"></i>
-            </button>
-            <button id="btnSnapshots" class="toggle-btn" title="Toggle snapshot controls. Save or restore a full paused emulator state, plus export or import snapshot files." aria-label="Toggle snapshot controls panel.">
-              <i class="fa-solid fa-camera-retro"></i>
-            </button>
+          <div class="btn-group" role="group" aria-label="Fullscreen">
+            <button type="button" id="btnFullscreen" class="btn icon-btn" title="Enter fullscreen mode for the emulator display area." aria-label="Enter fullscreen mode for the emulator display area."><svg class="icon" aria-hidden="true"><use href="icons.svg#expand"></use></svg></button>
+            <button type="button" id="btnAppFullscreen" class="btn icon-btn" title="Enter fullscreen mode for the complete emulator workspace." aria-label="Enter fullscreen mode for the complete emulator workspace."><svg class="icon" aria-hidden="true"><use href="icons.svg#workspace"></use></svg></button>
+          </div>
+          <div class="btn-group" role="group" aria-label="Machine options">
+            <button type="button" id="btnTurbo" class="btn icon-btn toggle-btn" title="Toggle CPU turbo mode to run emulation faster than normal speed." aria-label="CPU turbo" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="icons.svg#cpu"></use></svg><svg class="icon icon-badge when-on" aria-hidden="true"><use href="icons.svg#fast"></use></svg></button>
+            <button type="button" id="btnSioTurbo" class="btn icon-btn toggle-btn active" title="Toggle SIO turbo mode. This accelerates only SIO disk transfer timing and does not speed up overall CPU execution." aria-label="SIO turbo" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="icons.svg#disk"></use></svg><svg class="icon icon-badge when-on" aria-hidden="true"><use href="icons.svg#fast"></use></svg></button>
+            <button type="button" id="btnKeyboardMap" class="btn icon-btn toggle-btn active" title="Keyboard mapping: translated symbols for local layouts (recommended for BASIC typing)." aria-label="Translated keyboard mapping" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="icons.svg#keymap"></use></svg></button>
+            <button type="button" id="btnOptionOnStart" class="btn icon-btn toggle-btn active" title="Toggle Option on Start. When enabled, OPTION is held during boot to disable BASIC ROM mapping for software that requires BASIC off." aria-label="Option on Start" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="icons.svg#option"></use></svg></button>
+          </div>
+          <div class="btn-group" role="group" aria-label="Panels">
+            <button type="button" id="btnHostFs" class="btn icon-btn toggle-btn" title="Toggle H: device file manager. Upload files here to access them from the emulated Atari via the H: device." aria-label="HostFS file manager" aria-expanded="false" aria-controls="hostfsPanel"><svg class="icon" aria-hidden="true"><use href="icons.svg#folder"></use></svg></button>
+            <button type="button" id="btnAssembler" class="btn icon-btn toggle-btn" title="Toggle assembler editor. Read and write source files on HostFS (H:) and assemble executable XEX files to HostFS." aria-label="Assembler editor" aria-expanded="false" aria-controls="assemblerPanel"><svg class="icon" aria-hidden="true"><use href="icons.svg#code"></use></svg></button>
+            <button type="button" id="btnSnapshots" class="btn icon-btn toggle-btn" title="Toggle snapshot controls. Save or restore a full paused emulator state, plus export or import snapshot files." aria-label="Snapshots" aria-expanded="false" aria-controls="snapshotPanel"><svg class="icon" aria-hidden="true"><use href="icons.svg#camera"></use></svg></button>
           </div>
         </div>
       </div>
     </header>
 
     <main class="layout">
-      <section class="screenPanel">
+      <section class="screenPanel" aria-label="Display and joystick">
         <div class="screenViewport">
-          <canvas id="screen" width="336" height="240"></canvas>
+          <canvas id="screen" width="336" height="240" role="application" aria-label="Atari 800 XL display. Keyboard input goes to the emulator while it has focus."></canvas>
         </div>
-        <section id="joystickPanel" class="joystickPanel" hidden aria-label="On-screen joystick controls">
-          <div class="joystickPanelInner">
-            <div class="cx40" id="joystickArea">
-              <div class="cx40-base">
-                <div class="cx40-cable"></div>
-                <div class="cx40-fire-housing">
-                  <button type="button" class="cx40-fire-btn" id="fireButton" aria-label="Joystick fire"></button>
-                </div>
-                <div class="cx40-markings-ring">
-                  <div class="cx40-arrow cx40-arrow-up"></div>
-                  <div class="cx40-arrow cx40-arrow-down"></div>
-                  <div class="cx40-arrow cx40-arrow-left"></div>
-                  <div class="cx40-arrow cx40-arrow-right"></div>
-                </div>
-                <div class="cx40-top-label">TOP</div>
-                <div class="cx40-boot">
-                  <div class="cx40-glow up" id="glowUp"></div>
-                  <div class="cx40-glow down" id="glowDown"></div>
-                  <div class="cx40-glow left" id="glowLeft"></div>
-                  <div class="cx40-glow right" id="glowRight"></div>
-                  <div class="cx40-stick-area" id="joystickStick">
-                    <div class="cx40-stick-hex"></div>
-                    <div class="cx40-stick-shaft"></div>
-                  </div>
-                </div>
-              </div>
+        <section id="joystickPanel" class="joystickPanel case" hidden aria-label="On-screen joystick controls">
+          <div class="cx40" id="joystickArea">
+            <svg class="cx40-art" viewBox="0 0 320 356" aria-hidden="true">
+              <defs>
+                <linearGradient id="cxBase" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#3a3634" />
+                  <stop offset="0.12" stop-color="#262322" />
+                  <stop offset="1" stop-color="#171514" />
+                </linearGradient>
+                <radialGradient id="cxRib" cx="0.4" cy="0.3" r="0.75">
+                  <stop offset="0" stop-color="#4a4542" />
+                  <stop offset="0.6" stop-color="#211e1d" />
+                  <stop offset="1" stop-color="#0d0c0b" />
+                </radialGradient>
+                <linearGradient id="cxShaft">
+                  <stop offset="0" stop-color="#0d0c0b" />
+                  <stop offset="0.35" stop-color="#4d4845" />
+                  <stop offset="0.65" stop-color="#282423" />
+                  <stop offset="1" stop-color="#0d0c0b" />
+                </linearGradient>
+                <linearGradient id="cxGrip" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#66605c" />
+                  <stop offset="1" stop-color="#2c2826" />
+                </linearGradient>
+                <linearGradient id="cxDish" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#1f1c1b" />
+                  <stop offset="1" stop-color="#4a4542" />
+                </linearGradient>
+                <radialGradient id="cxShade">
+                  <stop offset="0" stop-color="#000" stop-opacity="0.7" />
+                  <stop offset="1" stop-color="#000" stop-opacity="0" />
+                </radialGradient>
+              </defs>
+
+              <!-- Port on the case, plug and cable -->
+              <text class="cx40-panel-label" x="18" y="26">JOYSTICK 1</text>
+              <rect class="cx40-bed" x="10" y="40" width="300" height="306" rx="14" />
+              <path class="cx40-port" d="M194 8h74l-6 22h-62z" />
+              <rect class="cx40-plug" x="207" y="11" width="48" height="26" rx="5" />
+              <path class="cx40-plug-grip" d="M217 16v16M224 16v16M231 16v16M238 16v16M245 16v16" />
+              <path class="cx40-cable" d="M231 35c0 16-13 12-13 32" />
+              <path class="cx40-cable-shine" d="M229.5 37c0 14-13 12-13 30" />
+
+              <!-- Base -->
+              <rect class="cx40-base-side" x="26" y="70" width="268" height="268" rx="26" />
+              <rect class="cx40-base" x="26" y="62" width="268" height="268" rx="26" fill="url(#cxBase)" />
+              <circle class="cx40-ring" cx="160" cy="208" r="100" />
+              <text class="cx40-top-label" x="160" y="97">TOP</text>
+              <path class="cx40-tick" id="glowUp" d="M160 114l9 13h-18z" />
+              <path class="cx40-tick" id="glowDown" d="M160 302l9-13h-18z" />
+              <path class="cx40-tick" id="glowLeft" d="M66 208l13-9v18z" />
+              <path class="cx40-tick" id="glowRight" d="M254 208l-13-9v18z" />
+
+              <!-- Rubber boot, shaft and grip. --d is how far each layer follows the tilt. -->
+              <circle class="cx40-rib cx40-tilt" style="--d: 0;" cx="160" cy="208" r="76" />
+              <circle class="cx40-rib cx40-tilt" style="--d: 0.08;" cx="160" cy="206" r="66" />
+              <circle class="cx40-rib cx40-tilt" style="--d: 0.16;" cx="160" cy="204" r="57" />
+              <circle class="cx40-rib cx40-tilt" style="--d: 0.25;" cx="160" cy="201" r="48" />
+              <circle class="cx40-rib cx40-tilt" style="--d: 0.34;" cx="160" cy="198" r="40" />
+              <circle class="cx40-rib cx40-tilt" style="--d: 0.44;" cx="160" cy="195" r="32" />
+              <circle class="cx40-tilt" style="--d: 0.9;" cx="166" cy="196" r="46" fill="url(#cxShade)" />
+              <circle class="cx40-shaft cx40-tilt" style="--d: 0.5;" cx="160" cy="194" r="20" />
+              <circle class="cx40-shaft cx40-tilt" style="--d: 0.56;" cx="160" cy="192" r="19.7" />
+              <circle class="cx40-shaft cx40-tilt" style="--d: 0.63;" cx="160" cy="190" r="19.3" />
+              <circle class="cx40-shaft cx40-tilt" style="--d: 0.69;" cx="160" cy="188" r="19" />
+              <circle class="cx40-shaft cx40-tilt" style="--d: 0.75;" cx="160" cy="186" r="18.7" />
+              <circle class="cx40-shaft cx40-tilt" style="--d: 0.82;" cx="160" cy="184" r="18.3" />
+              <circle class="cx40-shaft cx40-tilt" style="--d: 0.88;" cx="160" cy="182" r="18" />
+              <g class="cx40-tilt" id="joystickStick" style="--d: 1;">
+                <path class="cx40-grip-side" transform="translate(160 183)" d="M30.1 -8.5Q35 0 30.1 8.5L22.4 21.8Q17.5 30.3 7.7 30.3L-7.7 30.3Q-17.5 30.3 -22.4 21.8L-30.1 8.5Q-35 0 -30.1 -8.5L-22.4 -21.8Q-17.5 -30.3 -7.7 -30.3L7.7 -30.3Q17.5 -30.3 22.4 -21.8z" />
+                <path class="cx40-grip" transform="translate(160 176)" d="M30.1 -8.5Q35 0 30.1 8.5L22.4 21.8Q17.5 30.3 7.7 30.3L-7.7 30.3Q-17.5 30.3 -22.4 21.8L-30.1 8.5Q-35 0 -30.1 -8.5L-22.4 -21.8Q-17.5 -30.3 -7.7 -30.3L7.7 -30.3Q17.5 -30.3 22.4 -21.8z" />
+                <path class="cx40-grip-dish" transform="translate(160 176)" d="M19.6 -6Q23 0 19.6 6L15 13.9Q11.5 19.9 4.6 19.9L-4.6 19.9Q-11.5 19.9 -14.9 13.9L-19.5 6Q-23 0 -19.6 -6L-15 -13.9Q-11.5 -19.9 -4.6 -19.9L4.6 -19.9Q11.5 -19.9 15 -13.9z" />
+              </g>
+            </svg>
+            <div class="cx40-fire-housing">
+              <button type="button" class="cx40-fire-btn" id="fireButton" aria-label="Joystick fire"></button>
             </div>
           </div>
         </section>
       </section>
-      <section
-        id="keyboardPanel"
-        class="keyboardPanel"
-        aria-label="On-screen Atari 800 XL keyboard"
-      >
-        <div id="atariKeyboard" class="atariKeyboard" role="group" aria-label="Atari 800 XL keyboard keys">
-          <div class="atari">
-            <div class="chassis-label" aria-hidden="true"></div>
-            <div class="case-keyboard">
-              <div class="deck">
-                <div class="main">
-                  <div class="row">
-                    <div class="spacer" style="--w: 1;"></div>
-                    <button type="button" class="kbKey key small" style="--w: 1.25;" data-key="Escape" data-code="Escape">ESC</button>
-                    <button type="button" class="kbKey key" data-key="1" data-code="Digit1"><span class="leg"><span class="top">!</span><span class="mainlbl">1</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="2" data-code="Digit2"><span class="leg"><span class="top">&quot;</span><span class="mainlbl">2</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="3" data-code="Digit3"><span class="leg"><span class="top">#</span><span class="mainlbl">3</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="4" data-code="Digit4"><span class="leg"><span class="top">$</span><span class="mainlbl">4</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="5" data-code="Digit5"><span class="leg"><span class="top">%</span><span class="mainlbl">5</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="6" data-code="Digit6"><span class="leg"><span class="top">&amp;</span><span class="mainlbl">6</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="7" data-code="Digit7"><span class="leg"><span class="top">'</span><span class="mainlbl">7</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="8" data-code="Digit8"><span class="leg"><span class="top">@</span><span class="mainlbl">8</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="9" data-code="Digit9"><span class="leg"><span class="top">(</span><span class="mainlbl">9</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key" data-key="0" data-code="Digit0"><span class="leg"><span class="top">)</span><span class="mainlbl">0</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key small" data-key="-" data-code="Minus" data-sdl="45"><span class="leg"><span class="top">CLEAR</span><span class="mainlbl">&lt;</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key small" data-key="=" data-code="Equal" data-sdl="61"><span class="leg"><span class="top">INSERT</span><span class="mainlbl">&gt;</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key small" data-key="Backspace" data-code="Backspace" aria-label="Delete / Backspace"><span class="leg"><span class="top">DELETE</span><span class="mainlbl">BACK</span><span class="sublbl">SPACE</span></span></button>
-                    <button type="button" class="kbKey key small" data-key="F8" data-code="F8" data-sdl="289">BREAK</button>
-                  </div>
-                  <div class="row">
-                    <div class="spacer" style="--w: 1;"></div>
-                    <button type="button" class="kbKey key small tabkey" style="--w: 1.75;" data-key="Tab" data-code="Tab"><span class="leg"><span class="top"><span class="whiteback">CLR</span></span><span class="mainlbl">SET</span><span class="sublbl">TAB</span></span></button>
-                    <button type="button" class="kbKey key" data-key="q" data-code="KeyQ">Q</button>
-                    <button type="button" class="kbKey key" data-key="w" data-code="KeyW">W</button>
-                    <button type="button" class="kbKey key" data-key="e" data-code="KeyE">E</button>
-                    <button type="button" class="kbKey key" data-key="r" data-code="KeyR">R</button>
-                    <button type="button" class="kbKey key" data-key="t" data-code="KeyT">T</button>
-                    <button type="button" class="kbKey key" data-key="y" data-code="KeyY">Y</button>
-                    <button type="button" class="kbKey key" data-key="u" data-code="KeyU">U</button>
-                    <button type="button" class="kbKey key" data-key="i" data-code="KeyI">I</button>
-                    <button type="button" class="kbKey key" data-key="o" data-code="KeyO">O</button>
-                    <button type="button" class="kbKey key" data-key="p" data-code="KeyP">P</button>
-                    <button type="button" class="kbKey key small arrowkey" data-key="[" data-code="BracketLeft" data-sdl="91"><span class="leg"><span class="top"><span class="whiteback arrowbadge"><i class="fa-solid fa-arrow-up"></i></span></span><span class="mainlbl">_</span><span class="sublbl">-</span></span></button>
-                    <button type="button" class="kbKey key small arrowkey" data-key="]" data-code="BracketRight" data-sdl="93"><span class="leg"><span class="top"><span class="whiteback arrowbadge"><i class="fa-solid fa-arrow-down"></i></span></span><span class="mainlbl">|</span><span class="sublbl">=</span></span></button>
-                    <button type="button" class="kbKey key wide small" style="--w: 1.5;" data-key="Enter" data-code="Enter">RETURN</button>
-                  </div>
-                  <div class="row">
-                    <div class="spacer" style="--w: 1;"></div>
-                    <button type="button" class="kbKey key wide small ctrl-key" style="--w: 2;" data-modifier="ctrl"><span class="leg leg-tl"><span class="whiteback">CONTROL</span></span></button>
-                    <button type="button" class="kbKey key" data-key="a" data-code="KeyA">A</button>
-                    <button type="button" class="kbKey key" data-key="s" data-code="KeyS">S</button>
-                    <button type="button" class="kbKey key" data-key="d" data-code="KeyD">D</button>
-                    <button type="button" class="kbKey key" data-key="f" data-code="KeyF">F</button>
-                    <button type="button" class="kbKey key" data-key="g" data-code="KeyG">G</button>
-                    <button type="button" class="kbKey key" data-key="h" data-code="KeyH">H</button>
-                    <button type="button" class="kbKey key" data-key="j" data-code="KeyJ">J</button>
-                    <button type="button" class="kbKey key" data-key="k" data-code="KeyK">K</button>
-                    <button type="button" class="kbKey key" data-key="l" data-code="KeyL">L</button>
-                    <button type="button" class="kbKey key small" data-key=";" data-code="Semicolon"><span class="leg"><span class="top">:</span><span class="mainlbl">;</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key small arrowkey" data-key="'" data-code="Quote"><span class="leg"><span class="top"><span class="whiteback arrowbadge"><i class="fa-solid fa-arrow-left"></i></span></span><span class="mainlbl">\</span><span class="sublbl">+</span></span></button>
-                    <button type="button" class="kbKey key small arrowkey" data-key="\\" data-code="Backslash" data-sdl="92"><span class="leg"><span class="top"><span class="whiteback arrowbadge"><i class="fa-solid fa-arrow-right"></i></span></span><span class="mainlbl">^</span><span class="sublbl">*</span></span></button>
-                    <button type="button" class="kbKey key wide small" style="--w: 1.25;" data-key="CapsLock" data-code="CapsLock" data-sdl="301">CAPS</button>
-                  </div>
-                  <div class="row">
-                    <div class="spacer" style="--w: 1;"></div>
-                    <button type="button" class="kbKey key wide small" style="--w: 2.5;" data-modifier="shift">SHIFT</button>
-                    <button type="button" class="kbKey key" data-key="z" data-code="KeyZ">Z</button>
-                    <button type="button" class="kbKey key" data-key="x" data-code="KeyX">X</button>
-                    <button type="button" class="kbKey key" data-key="c" data-code="KeyC">C</button>
-                    <button type="button" class="kbKey key" data-key="v" data-code="KeyV">V</button>
-                    <button type="button" class="kbKey key" data-key="b" data-code="KeyB">B</button>
-                    <button type="button" class="kbKey key" data-key="n" data-code="KeyN">N</button>
-                    <button type="button" class="kbKey key" data-key="m" data-code="KeyM">M</button>
-                    <button type="button" class="kbKey key small" data-key="," data-code="Comma"><span class="leg"><span class="top">[</span><span class="mainlbl">,</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key small" data-key="." data-code="Period"><span class="leg"><span class="top">]</span><span class="mainlbl">.</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key small" data-key="/" data-code="Slash"><span class="leg"><span class="top">?</span><span class="mainlbl">/</span><span class="sublbl"></span></span></button>
-                    <button type="button" class="kbKey key wide small" style="--w: 1.75;" data-modifier="shift">SHIFT</button>
-                    <button type="button" class="kbKey key small" data-key="F6" data-code="F6" data-sdl="287" aria-label="Inverse video" title="Inverse Video">&#x25E9;</button>
-                  </div>
-                  <div class="row">
-                    <div class="spacer" style="--w: 4.25;"></div>
-                    <button type="button" class="kbKey key space small" style="--w: 8.5;" data-key=" " data-code="Space" aria-label="Space"></button>
-                    <div class="spacer" style="--w: 3.5;"></div>
-                  </div>
-                </div>
+
+      <section id="keyboardPanel" class="keyboardPanel" aria-label="On-screen Atari 800 XL keyboard">
+        <div id="atariKeyboard" class="atariKeyboard case" role="group" aria-label="Atari 800 XL keyboard keys">
+          <div class="case-top" aria-hidden="true">
+            <span class="case-badge"><strong>ATARI</strong> 800XL</span>
+            <span class="case-door"></span>
+          </div>
+          <div class="deck">
+            <div class="main">
+              <div class="row">
+                <button type="button" class="kbKey key" style="--w: 1.25;" data-key="Escape" data-code="Escape" aria-label="Escape"><span class="leg leg-word"><span>ESC</span></span></button>
+                <button type="button" class="kbKey key" data-key="1" data-code="Digit1"><span class="leg"><span class="leg-alt">!</span><span class="leg-main">1</span></span></button>
+                <button type="button" class="kbKey key" data-key="2" data-code="Digit2"><span class="leg"><span class="leg-alt">&quot;</span><span class="leg-main">2</span></span></button>
+                <button type="button" class="kbKey key" data-key="3" data-code="Digit3"><span class="leg"><span class="leg-alt">#</span><span class="leg-main">3</span></span></button>
+                <button type="button" class="kbKey key" data-key="4" data-code="Digit4"><span class="leg"><span class="leg-alt">$</span><span class="leg-main">4</span></span></button>
+                <button type="button" class="kbKey key" data-key="5" data-code="Digit5"><span class="leg"><span class="leg-alt">%</span><span class="leg-main">5</span></span></button>
+                <button type="button" class="kbKey key" data-key="6" data-code="Digit6"><span class="leg"><span class="leg-alt">&amp;</span><span class="leg-main">6</span></span></button>
+                <button type="button" class="kbKey key" data-key="7" data-code="Digit7"><span class="leg"><span class="leg-alt">'</span><span class="leg-main">7</span></span></button>
+                <button type="button" class="kbKey key" data-key="8" data-code="Digit8"><span class="leg"><span class="leg-alt">@</span><span class="leg-main">8</span></span></button>
+                <button type="button" class="kbKey key" data-key="9" data-code="Digit9"><span class="leg"><span class="leg-alt">(</span><span class="leg-main">9</span></span></button>
+                <button type="button" class="kbKey key" data-key="0" data-code="Digit0"><span class="leg"><span class="leg-alt">)</span><span class="leg-main">0</span></span></button>
+                <button type="button" class="kbKey key" data-key="-" data-code="Minus" data-sdl="45"><span class="leg"><span class="leg-alt leg-small">CLEAR</span><span class="leg-main">&lt;</span></span></button>
+                <button type="button" class="kbKey key" data-key="=" data-code="Equal" data-sdl="61"><span class="leg"><span class="leg-alt leg-small">INSERT</span><span class="leg-main">&gt;</span></span></button>
+                <button type="button" class="kbKey key" data-key="Backspace" data-code="Backspace" aria-label="Delete back space"><span class="leg leg-word leg-small"><span>DELETE</span><span>BACK</span><span>SPACE</span></span></button>
+                <button type="button" class="kbKey key" data-key="F8" data-code="F8" data-sdl="289"><span class="leg leg-word leg-small"><span>BREAK</span></span></button>
+              </div>
+              <div class="row">
+                <button type="button" class="kbKey key" style="--w: 1.75;" data-key="Tab" data-code="Tab" aria-label="Tab, set, clear"><span class="leg leg-tab"><span class="leg-inverse">CLR</span><span>SET</span><span class="leg-tab-main">TAB</span></span></button>
+                <button type="button" class="kbKey key" data-key="q" data-code="KeyQ"><span class="leg leg-letter">Q</span></button>
+                <button type="button" class="kbKey key" data-key="w" data-code="KeyW"><span class="leg leg-letter">W</span></button>
+                <button type="button" class="kbKey key" data-key="e" data-code="KeyE"><span class="leg leg-letter">E</span></button>
+                <button type="button" class="kbKey key" data-key="r" data-code="KeyR"><span class="leg leg-letter">R</span></button>
+                <button type="button" class="kbKey key" data-key="t" data-code="KeyT"><span class="leg leg-letter">T</span></button>
+                <button type="button" class="kbKey key" data-key="y" data-code="KeyY"><span class="leg leg-letter">Y</span></button>
+                <button type="button" class="kbKey key" data-key="u" data-code="KeyU"><span class="leg leg-letter">U</span></button>
+                <button type="button" class="kbKey key" data-key="i" data-code="KeyI"><span class="leg leg-letter">I</span></button>
+                <button type="button" class="kbKey key" data-key="o" data-code="KeyO"><span class="leg leg-letter">O</span></button>
+                <button type="button" class="kbKey key" data-key="p" data-code="KeyP"><span class="leg leg-letter">P</span></button>
+                <button type="button" class="kbKey key" data-key="[" data-code="BracketLeft" data-sdl="91" aria-label="Minus, underscore, cursor up"><span class="leg leg-cursor"><span class="leg-inverse"><svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-up"></use></svg></span><span class="leg-alt">_</span><span class="leg-main">-</span></span></button>
+                <button type="button" class="kbKey key" data-key="]" data-code="BracketRight" data-sdl="93" aria-label="Equals, vertical bar, cursor down"><span class="leg leg-cursor"><span class="leg-inverse"><svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-down"></use></svg></span><span class="leg-alt">|</span><span class="leg-main">=</span></span></button>
+                <button type="button" class="kbKey key" style="--w: 1.5;" data-key="Enter" data-code="Enter"><span class="leg leg-word"><span>RETURN</span></span></button>
+              </div>
+              <div class="row">
+                <button type="button" class="kbKey key" style="--w: 2;" data-modifier="ctrl" aria-pressed="false"><span class="leg leg-word"><span class="leg-inverse">CONTROL</span></span></button>
+                <button type="button" class="kbKey key" data-key="a" data-code="KeyA"><span class="leg leg-letter">A</span></button>
+                <button type="button" class="kbKey key" data-key="s" data-code="KeyS"><span class="leg leg-letter">S</span></button>
+                <button type="button" class="kbKey key" data-key="d" data-code="KeyD"><span class="leg leg-letter">D</span></button>
+                <button type="button" class="kbKey key" data-key="f" data-code="KeyF"><span class="leg leg-letter">F</span></button>
+                <button type="button" class="kbKey key" data-key="g" data-code="KeyG"><span class="leg leg-letter">G</span></button>
+                <button type="button" class="kbKey key" data-key="h" data-code="KeyH"><span class="leg leg-letter">H</span></button>
+                <button type="button" class="kbKey key" data-key="j" data-code="KeyJ"><span class="leg leg-letter">J</span></button>
+                <button type="button" class="kbKey key" data-key="k" data-code="KeyK"><span class="leg leg-letter">K</span></button>
+                <button type="button" class="kbKey key" data-key="l" data-code="KeyL"><span class="leg leg-letter">L</span></button>
+                <button type="button" class="kbKey key" data-key=";" data-code="Semicolon"><span class="leg"><span class="leg-alt">:</span><span class="leg-main">;</span></span></button>
+                <button type="button" class="kbKey key" data-key="'" data-code="Quote" aria-label="Plus, backslash, cursor left"><span class="leg leg-cursor"><span class="leg-inverse"><svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-left"></use></svg></span><span class="leg-alt">\</span><span class="leg-main">+</span></span></button>
+                <button type="button" class="kbKey key" data-key="\" data-code="Backslash" data-sdl="92" aria-label="Asterisk, caret, cursor right"><span class="leg leg-cursor"><span class="leg-inverse"><svg class="icon" aria-hidden="true"><use href="icons.svg#arrow-right"></use></svg></span><span class="leg-alt">^</span><span class="leg-main">*</span></span></button>
+                <button type="button" class="kbKey key" style="--w: 1.25;" data-key="CapsLock" data-code="CapsLock" data-sdl="301"><span class="leg leg-word"><span>CAPS</span></span></button>
+              </div>
+              <div class="row">
+                <button type="button" class="kbKey key" style="--w: 2.5;" data-modifier="shift" aria-pressed="false"><span class="leg leg-word"><span>SHIFT</span></span></button>
+                <button type="button" class="kbKey key" data-key="z" data-code="KeyZ"><span class="leg leg-letter">Z</span></button>
+                <button type="button" class="kbKey key" data-key="x" data-code="KeyX"><span class="leg leg-letter">X</span></button>
+                <button type="button" class="kbKey key" data-key="c" data-code="KeyC"><span class="leg leg-letter">C</span></button>
+                <button type="button" class="kbKey key" data-key="v" data-code="KeyV"><span class="leg leg-letter">V</span></button>
+                <button type="button" class="kbKey key" data-key="b" data-code="KeyB"><span class="leg leg-letter">B</span></button>
+                <button type="button" class="kbKey key" data-key="n" data-code="KeyN"><span class="leg leg-letter">N</span></button>
+                <button type="button" class="kbKey key" data-key="m" data-code="KeyM"><span class="leg leg-letter">M</span></button>
+                <button type="button" class="kbKey key" data-key="," data-code="Comma"><span class="leg"><span class="leg-alt">[</span><span class="leg-main">,</span></span></button>
+                <button type="button" class="kbKey key" data-key="." data-code="Period"><span class="leg"><span class="leg-alt">]</span><span class="leg-main">.</span></span></button>
+                <button type="button" class="kbKey key" data-key="/" data-code="Slash"><span class="leg"><span class="leg-alt">?</span><span class="leg-main">/</span></span></button>
+                <button type="button" class="kbKey key" style="--w: 1.75;" data-modifier="shift" aria-pressed="false"><span class="leg leg-word"><span>SHIFT</span></span></button>
+                <button type="button" class="kbKey key" data-key="F6" data-code="F6" data-sdl="287" aria-label="Inverse video" title="Inverse video"><span class="leg"><svg class="icon" aria-hidden="true"><use href="icons.svg#inverse"></use></svg></span></button>
+              </div>
+              <div class="row">
+                <div class="spacer" style="--w: 3.25;"></div>
+                <button type="button" class="kbKey key key-space" style="--w: 8.5;" data-key=" " data-code="Space" aria-label="Space"></button>
+                <div class="spacer" style="--w: 3.5;"></div>
               </div>
             </div>
-            <div class="case-side" aria-label="System keys">
-              <div class="side-keys">
-                <button type="button" class="kbKey side-key" data-key="F5" data-code="F5" data-sdl="286" aria-label="RESET"></button>
-                <button type="button" class="kbKey side-key" data-key="F2" data-code="F2" data-sdl="283" aria-label="OPTION"></button>
-                <button type="button" class="kbKey side-key" data-key="F3" data-code="F3" data-sdl="284" aria-label="SELECT"></button>
-                <button type="button" class="kbKey side-key" data-key="F4" data-code="F4" data-sdl="285" aria-label="START"></button>
-                <button type="button" class="kbKey side-key" data-key="F1" data-code="F1" data-sdl="282" aria-label="HELP"></button>
-              </div>
-            </div>
-            <div class="case-strip" aria-hidden="true">
-              <div class="strip">
-                <div class="strip-label">RESET</div>
-                <div class="strip-label">OPTION</div>
-                <div class="strip-label">SELECT</div>
-                <div class="strip-label">START</div>
-                <div class="strip-label">HELP</div>
-              </div>
+            <div class="side-keys" role="group" aria-label="Console keys">
+              <span class="side-blank" aria-hidden="true"></span>
+              <button type="button" class="kbKey side-key" data-key="F5" data-code="F5" data-sdl="286"><span class="side-cap"></span><span class="side-name">RESET</span></button>
+              <button type="button" class="kbKey side-key" data-key="F2" data-code="F2" data-sdl="283"><span class="side-cap"></span><span class="side-name">OPTION</span></button>
+              <button type="button" class="kbKey side-key" data-key="F3" data-code="F3" data-sdl="284"><span class="side-cap"></span><span class="side-name">SELECT</span></button>
+              <button type="button" class="kbKey side-key" data-key="F4" data-code="F4" data-sdl="285"><span class="side-cap"></span><span class="side-name">START</span></button>
+              <button type="button" class="kbKey side-key" data-key="F1" data-code="F1" data-sdl="282"><span class="side-cap"></span><span class="side-name">HELP</span></button>
+              <button type="button" id="btnPower" class="kbKey side-key side-power" title="Switch the machine off and on again. The loaded files stay, its memory is lost."><span class="side-cap"></span><span class="side-name">POWER</span></button>
             </div>
           </div>
         </div>
       </section>
-      <section id="hostfsPanel" class="hostfsPanel" hidden aria-label="H: device file manager">
-        <!-- Title bar -->
-        <div class="hostfs-titlebar">
-          <i class="fa-solid fa-hard-drive hostfs-title-icon"></i>
-          <span class="hostfs-title-text">HostFS (H:)</span>
-        </div>
-        <!-- Toolbar -->
-        <div class="hostfs-toolbar">
-          <label class="hostfs-label">Add</label>
-          <button class="hostfs-btn hostfs-upload-btn" title="Upload files to H:">
-            <i class="fa-solid fa-upload"></i> Upload
-          </button>
-          <button class="hostfs-btn hostfs-folder-btn" title="Upload a folder to H:">
-            <i class="fa-solid fa-folder-open"></i> Folder
-          </button>
-          <input type="file" class="hostfs-upload-input" multiple hidden />
-          <input type="file" class="hostfs-folder-input" webkitdirectory multiple hidden />
 
-          <span class="hostfs-toolbar-sep"></span>
-
-          <label class="hostfs-label">Select</label>
-          <button class="hostfs-btn hostfs-sel-all-btn" title="Select all files">
-            <i class="fa-solid fa-check-double"></i> All
-          </button>
-          <button class="hostfs-btn hostfs-sel-none-btn" title="Deselect all">
-            <i class="fa-regular fa-square"></i> None
-          </button>
-          <span class="hostfs-toolbar-sep"></span>
-          <button class="hostfs-btn hostfs-dl-sel-btn" title="Download selected files" disabled>
-            <i class="fa-solid fa-download"></i> Download
-          </button>
-          <button class="hostfs-btn hostfs-btn-danger hostfs-del-sel-btn" title="Delete selected files" disabled>
-            <i class="fa-solid fa-trash"></i> Delete
-          </button>
+      <section id="hostfsPanel" class="panel hostfsPanel" hidden aria-label="H: device file manager">
+        <div class="panel-title">
+          <svg class="icon" aria-hidden="true"><use href="icons.svg#drive"></use></svg>
+          <h2>HostFS (H:)</h2>
         </div>
-        <!-- File list / drop zone -->
+        <div class="panel-toolbar">
+          <div class="btn-group" role="group" aria-label="Add">
+            <span class="panel-label">Add</span>
+            <button type="button" class="btn hostfs-upload-btn" title="Upload files to H:"><svg class="icon" aria-hidden="true"><use href="icons.svg#upload"></use></svg> Upload</button>
+            <button type="button" class="btn hostfs-folder-btn" title="Upload a folder to H:"><svg class="icon" aria-hidden="true"><use href="icons.svg#folder"></use></svg> Folder</button>
+            <input type="file" class="hostfs-upload-input" multiple hidden />
+            <input type="file" class="hostfs-folder-input" webkitdirectory multiple hidden />
+          </div>
+          <div class="btn-group" role="group" aria-label="Select">
+            <span class="panel-label">Select</span>
+            <button type="button" class="btn hostfs-sel-all-btn" title="Select all files"><svg class="icon" aria-hidden="true"><use href="icons.svg#select-all"></use></svg> All</button>
+            <button type="button" class="btn hostfs-sel-none-btn" title="Deselect all"><svg class="icon" aria-hidden="true"><use href="icons.svg#select-none"></use></svg> None</button>
+          </div>
+          <div class="btn-group" role="group" aria-label="Selected files">
+            <button type="button" class="btn hostfs-dl-sel-btn" title="Download selected files" disabled><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg> Download</button>
+            <button type="button" class="btn btn-danger hostfs-del-sel-btn" title="Delete selected files" disabled><svg class="icon" aria-hidden="true"><use href="icons.svg#trash"></use></svg> Delete</button>
+          </div>
+        </div>
         <div class="hostfs-drop-zone">
           <div class="hostfs-cols-header">
             <span class="hostfs-col hostfs-col-chk">
-              <input type="checkbox" class="hostfs-master-chk" title="Select / Deselect all" />
+              <input type="checkbox" class="hostfs-master-chk" title="Select / Deselect all" aria-label="Select all files" />
             </span>
-            <span class="hostfs-col hostfs-col-icon hostfs-sort-col" data-sort="type" title="Sort by file type">
-              <i class="sort-icon fa-solid fa-sort"></i>
-            </span>
-            <span class="hostfs-col hostfs-col-name hostfs-sort-col active" data-sort="name" title="Sort by name">
-              Name <i class="sort-icon fa-solid fa-sort-up"></i>
-            </span>
-            <span class="hostfs-col hostfs-col-size hostfs-sort-col" data-sort="size" title="Sort by size">
-              Size <i class="sort-icon fa-solid fa-sort"></i>
-            </span>
+            <button type="button" class="hostfs-col hostfs-col-icon hostfs-sort-col" data-sort="type" title="Sort by file type" aria-label="Sort by file type"><svg class="icon" aria-hidden="true"><use href="icons.svg#sort"></use></svg></button>
+            <button type="button" class="hostfs-col hostfs-col-name hostfs-sort-col active" data-sort="name" title="Sort by name">Name <svg class="icon" aria-hidden="true"><use href="icons.svg#sort-up"></use></svg></button>
+            <button type="button" class="hostfs-col hostfs-col-size hostfs-sort-col" data-sort="size" title="Sort by size">Size <svg class="icon" aria-hidden="true"><use href="icons.svg#sort"></use></svg></button>
             <span class="hostfs-col hostfs-col-actions"></span>
           </div>
           <div class="hostfs-list"></div>
-          <div class="hostfs-drop-hint">
-            <i class="fa-solid fa-upload"></i> Drop files or folders here
-          </div>
+          <div class="hostfs-drop-hint"><svg class="icon" aria-hidden="true"><use href="icons.svg#upload"></use></svg> Drop files or folders here</div>
         </div>
-        <!-- Status bar -->
-        <div class="hostfs-statusbar">
+        <div class="panel-status">
           <span class="hostfs-stat-count">0 files</span>
           <span class="hostfs-stat-sep" hidden>|</span>
           <span class="hostfs-stat-sel" hidden></span>
-          <span class="hostfs-run-status" hidden></span>
-          <span class="hostfs-flex"></span>
+          <span class="hostfs-run-status" role="status" hidden></span>
           <span class="hostfs-stat-total"></span>
         </div>
       </section>
-      <section id="assemblerPanel" class="assemblerPanel" hidden aria-label="6502 assembler editor">
-        <div class="asm-titlebar">
-          <i class="fa-solid fa-file-code asm-title-icon"></i>
-          <span class="asm-title-text">Assembler Editor</span>
-          <span class="asm-title-path">HostFS (H:)</span>
+
+      <section id="assemblerPanel" class="panel assemblerPanel" hidden aria-label="6502 assembler editor">
+        <div class="panel-title">
+          <svg class="icon" aria-hidden="true"><use href="icons.svg#code"></use></svg>
+          <h2>Assembler Editor</h2>
+          <span class="panel-meta">HostFS (H:)</span>
         </div>
-        <div class="asm-toolbar">
-          <label class="asm-label">File</label>
-          <select id="asmSourceSelect" class="asm-select asm-source-select" aria-label="HostFS source file list"></select>
-          <button class="asm-btn asm-load-btn" title="Load selected source from HostFS">
-            <i class="fa-solid fa-download"></i> Load
-          </button>
-          <input id="asmSourceName" class="asm-input asm-source-name" type="text" value="PROGRAM.ASM" maxlength="32" spellcheck="false" />
-          <button class="asm-btn asm-save-btn" title="Save source to HostFS (Ctrl+S)">
-            <i class="fa-solid fa-floppy-disk"></i> Save
-          </button>
-
-          <span class="asm-toolbar-sep"></span>
-
-          <label class="asm-label">Build</label>
-          <button class="asm-btn asm-build-btn" title="Assemble and write .XEX to HostFS (Ctrl+Shift+B)">
-            <i class="fa-solid fa-gears"></i> Assemble
-          </button>
-          <button class="asm-btn asm-run-btn" title="Save, assemble, load into D1: and start (Ctrl+Enter)">
-            <i class="fa-solid fa-play"></i> Run
-          </button>
-          <button class="asm-btn asm-step-btn" title="Execute the next instruction and pause again" hidden>
-            <i class="fa-solid fa-forward-step"></i> Step
-          </button>
-          <button class="asm-btn asm-step-over-btn" title="Execute subroutine calls without entering them" hidden>
-            <i class="fa-solid fa-share-from-square"></i> Step Over
-          </button>
-          <button class="asm-btn asm-continue-btn" title="Continue execution until the next breakpoint" hidden>
-            <i class="fa-solid fa-play"></i> Continue
-          </button>
+        <div class="panel-toolbar">
+          <div class="btn-group" role="group" aria-label="File">
+            <span class="panel-label">File</span>
+            <select id="asmSourceSelect" class="asm-source-select" aria-label="HostFS source file list"></select>
+            <button type="button" class="btn asm-load-btn" title="Load selected source from HostFS"><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg> Load</button>
+            <input id="asmSourceName" class="asm-source-name" type="text" value="PROGRAM.ASM" maxlength="32" autocapitalize="characters" autocomplete="off" spellcheck="false" aria-label="Source file name" />
+            <button type="button" class="btn asm-save-btn" title="Save source to HostFS (Ctrl+S)"><svg class="icon" aria-hidden="true"><use href="icons.svg#disk"></use></svg> Save</button>
+          </div>
+          <div class="btn-group" role="group" aria-label="Build">
+            <span class="panel-label">Build</span>
+            <button type="button" class="btn asm-build-btn" title="Assemble and write .XEX to HostFS (Ctrl+Shift+B)"><svg class="icon" aria-hidden="true"><use href="icons.svg#build"></use></svg> Assemble</button>
+            <button type="button" class="btn asm-run-btn" title="Save, assemble, load into D1: and start (Ctrl+Enter)"><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg> Run</button>
+            <button type="button" class="btn asm-step-btn" title="Execute the next instruction and pause again" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#step"></use></svg> Step</button>
+            <button type="button" class="btn asm-step-over-btn" title="Execute subroutine calls without entering them" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#step-over"></use></svg> Step Over</button>
+            <button type="button" class="btn asm-continue-btn" title="Continue execution until the next breakpoint" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#play"></use></svg> <span class="asm-continue-text">Continue</span></button>
+          </div>
         </div>
         <div class="asm-editor-wrap">
-          <div class="asm-breakpoints" aria-label="Assembler breakpoint lines"></div>
+          <div class="asm-breakpoints" role="group" aria-label="Assembler breakpoint lines"></div>
           <pre class="asm-highlight" aria-hidden="true"></pre>
-          <textarea class="asm-editor" spellcheck="false" wrap="off" aria-label="Assembler source code"></textarea>
+          <textarea class="asm-editor" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Assembler source code"></textarea>
         </div>
-        <div class="asm-errors" hidden>
+        <div class="asm-errors" role="alert" hidden>
           <ul class="asm-error-list" aria-label="Assembler errors"></ul>
         </div>
-        <div class="asm-statusbar">
+        <div class="panel-status">
           <span class="asm-status">Ready.</span>
         </div>
-        <div class="asm-resize-handle" title="Drag to resize editor"></div>
+        <div class="asm-resize-handle" role="separator" aria-orientation="horizontal" aria-label="Editor height" tabindex="0" title="Drag to resize the editor"></div>
       </section>
-      <section id="snapshotPanel" class="snapshotPanel" hidden aria-label="Emulator snapshot controls">
-        <div class="snapshot-titlebar">
-          <i class="fa-solid fa-camera-retro snapshot-title-icon"></i>
-          <span class="snapshot-title-text">Snapshots</span>
-          <span class="snapshot-title-meta">Quick slot + export/import</span>
+
+      <section id="snapshotPanel" class="panel snapshotPanel" hidden aria-label="Emulator snapshot controls">
+        <div class="panel-title">
+          <svg class="icon" aria-hidden="true"><use href="icons.svg#camera"></use></svg>
+          <h2>Snapshots</h2>
+          <span class="panel-meta">Quick slot + export/import</span>
         </div>
-        <div class="snapshot-toolbar">
-          <label class="snapshot-label">Quick Slot</label>
-          <button class="snapshot-btn snapshot-save-btn" title="Save a full emulator snapshot into the browser quick-save slot. If the emulator is running it will be paused first.">
-            <i class="fa-solid fa-floppy-disk"></i> Save
-          </button>
-          <button class="snapshot-btn snapshot-load-btn" title="Load the browser quick-save slot and restore the saved emulator state." disabled>
-            <i class="fa-solid fa-rotate-left"></i> Load
-          </button>
-          <span class="snapshot-toolbar-sep"></span>
-          <label class="snapshot-label">File</label>
-          <button class="snapshot-btn snapshot-export-btn" title="Export the current emulator snapshot as a downloadable file.">
-            <i class="fa-solid fa-download"></i> Export
-          </button>
-          <button class="snapshot-btn snapshot-import-btn" title="Import a previously exported snapshot file and restore it.">
-            <i class="fa-solid fa-upload"></i> Import
-          </button>
-          <input type="file" class="snapshot-import-input" accept=".a8esnap,application/x-a8e-snapshot,application/octet-stream" hidden />
+        <div class="panel-toolbar">
+          <div class="btn-group" role="group" aria-label="Quick slot">
+            <span class="panel-label">Quick Slot</span>
+            <button type="button" class="btn snapshot-save-btn" title="Save a full emulator snapshot into the browser quick-save slot. If the emulator is running it will be paused first."><svg class="icon" aria-hidden="true"><use href="icons.svg#disk"></use></svg> Save</button>
+            <button type="button" class="btn snapshot-load-btn" title="Load the browser quick-save slot and restore the saved emulator state." disabled><svg class="icon" aria-hidden="true"><use href="icons.svg#restore"></use></svg> Load</button>
+          </div>
+          <div class="btn-group" role="group" aria-label="File">
+            <span class="panel-label">File</span>
+            <button type="button" class="btn snapshot-export-btn" title="Export the current emulator snapshot as a downloadable file."><svg class="icon" aria-hidden="true"><use href="icons.svg#download"></use></svg> Export</button>
+            <button type="button" class="btn snapshot-import-btn" title="Import a previously exported snapshot file and restore it."><svg class="icon" aria-hidden="true"><use href="icons.svg#upload"></use></svg> Import</button>
+            <input type="file" class="snapshot-import-input" accept=".a8esnap,application/x-a8e-snapshot,application/octet-stream" hidden />
+          </div>
         </div>
         <div class="snapshot-body">
           <div class="snapshot-card">
-            <div class="snapshot-card-label">Quick Slot</div>
+            <h3>Quick Slot</h3>
             <div class="snapshot-card-value snapshot-slot-state">Empty</div>
-            <div class="snapshot-card-meta snapshot-slot-meta">No browser snapshot saved yet.</div>
+            <div class="snapshot-slot-meta">No browser snapshot saved yet.</div>
           </div>
           <div class="snapshot-card">
-            <div class="snapshot-card-label">Behavior</div>
+            <h3>Behavior</h3>
             <div class="snapshot-card-value">Pause-safe full machine save/load</div>
-            <div class="snapshot-card-meta">Includes RAM, CPU/chip state, mounted media, debugger state, and H: channels.</div>
+            <div>Includes RAM, CPU/chip state, mounted media, debugger state, and H: channels.</div>
           </div>
         </div>
-        <div class="snapshot-statusbar">
-          <span class="snapshot-status">Ready.</span>
+        <div class="panel-status">
+          <span class="snapshot-status" role="status">Ready.</span>
         </div>
       </section>
     </main>
@@ -528,13 +472,7 @@
     <script src="js/core/snapshot_codec.js"></script>
     <script src="js/core/memory.js"></script>
     <script src="js/core/io.js"></script>
-    <script src="js/core/playfield/renderer_base.js"></script>
-    <script src="js/core/playfield/mode_2_3.js"></script>
-    <script src="js/core/playfield/mode_4_5.js"></script>
-    <script src="js/core/playfield/mode_6_7.js"></script>
-    <script src="js/core/playfield/mode_8_f.js"></script>
-    <script src="js/core/playfield/renderer.js"></script>
-    <script src="js/core/playfield/playfield.js"></script>
+    <script src="js/core/playfield.js"></script>
     <script src="js/core/antic.js"></script>
     <script src="js/core/gtia.js"></script>
     <script src="js/core/hostfs.js"></script>
@@ -544,7 +482,6 @@
     <script src="js/core/atari_snapshot.js"></script>
     <script src="js/core/atari.js"></script>
     <script src="js/core/app_proxy.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
     <script src="js/app/ui.js"></script>
     <script src="js/app/automation/utils.js"></script>
     <script src="js/app/automation/media.js"></script>

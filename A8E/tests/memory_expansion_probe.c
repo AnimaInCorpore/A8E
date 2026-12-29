@@ -68,7 +68,7 @@ static void ExecuteAbsolute(_6502_Context_t *pContext, u8 cOpcode, u16 sAddress)
 	pContext->pMemory[PROGRAM_ADDRESS + 2] = (u8)(sAddress >> 8);
 	pContext->tCpu.pc = PROGRAM_ADDRESS;
 	pContext->tCpu.ps.i = 1;
-	pContext->llStallCycleCounter = 0;
+	pContext->ePending = CPU_PENDING_NONE;
 	_6502_Execute(pContext);
 }
 
@@ -137,12 +137,7 @@ static u32 BankCount(const MemoryProfile_t *pProfile)
 
 static u8 AnticRead(_6502_Context_t *pContext, u16 sAddress)
 {
-	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
-
-	pIoData->llDisplayListFetchCycle = 0;
-	pIoData->llCycle = 0;
-	pContext->pShadowMemory[IO_DMACTL] = 0x23;
-	return AtariIoTimingProbeFetchUnbufferedDisplayByte(pContext, sAddress, 0);
+	return Antic_Read(pContext, sAddress);
 }
 
 static int CheckBanks(const MemoryProfile_t *pProfile)

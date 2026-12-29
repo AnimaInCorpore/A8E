@@ -4,156 +4,582 @@
   function createApi(cfg) {
     const ATARI_CPU_HZ = cfg.ATARI_CPU_HZ;
     const CYCLES_PER_LINE = cfg.CYCLES_PER_LINE;
-    const POKEY_AUDIO_MAX_CATCHUP_CYCLES = cfg.POKEY_AUDIO_MAX_CATCHUP_CYCLES;
 
     const IO_AUDF1_POT0 = cfg.IO_AUDF1_POT0;
     const IO_AUDC1_POT1 = cfg.IO_AUDC1_POT1;
-    const IO_AUDF2_POT2 = cfg.IO_AUDF2_POT2;
-    const IO_AUDC2_POT3 = cfg.IO_AUDC2_POT3;
-    const IO_AUDF3_POT4 = cfg.IO_AUDF3_POT4;
-    const IO_AUDC3_POT5 = cfg.IO_AUDC3_POT5;
-    const IO_AUDF4_POT6 = cfg.IO_AUDF4_POT6;
-    const IO_AUDC4_POT7 = cfg.IO_AUDC4_POT7;
     const IO_AUDCTL_ALLPOT = cfg.IO_AUDCTL_ALLPOT;
     const IO_STIMER_KBCODE = cfg.IO_STIMER_KBCODE;
+    const IO_IRQEN_IRQST = cfg.IO_IRQEN_IRQST;
     const IO_SKCTL_SKSTAT = cfg.IO_SKCTL_SKSTAT;
+    const IO_CONSOL = cfg.IO_CONSOL;
 
     const CYCLE_NEVER = cfg.CYCLE_NEVER;
+    const currentCycle = cfg.currentCycle;
     const cycleTimedEventUpdate = cfg.cycleTimedEventUpdate;
+    const raisePokeyIrq = cfg.raisePokeyIrq;
     const pokeySioApi =
       window.A8EPokeySio && window.A8EPokeySio.createApi
-        ? window.A8EPokeySio.createApi({
-            IO_SEROUT_SERIN: cfg.IO_SEROUT_SERIN,
-            IO_IRQEN_IRQST: cfg.IO_IRQEN_IRQST,
-            IO_SKCTL_SKSTAT: cfg.IO_SKCTL_SKSTAT,
-            CYCLE_NEVER: cfg.CYCLE_NEVER,
-            SERIAL_OUTPUT_DATA_NEEDED_CYCLES:
-              cfg.SERIAL_OUTPUT_DATA_NEEDED_CYCLES,
-            SERIAL_INPUT_FIRST_DATA_READY_CYCLES:
-              cfg.SERIAL_INPUT_FIRST_DATA_READY_CYCLES,
-            SERIAL_INPUT_DATA_READY_CYCLES: cfg.SERIAL_INPUT_DATA_READY_CYCLES,
-            cycleTimedEventUpdate: cycleTimedEventUpdate,
-            raisePokeyIrq: cfg.raisePokeyIrq,
-            timerPeriodCpuCycles: pokeyTimerPeriodCpuCycles,
-          })
+        ? window.A8EPokeySio.createApi(
+            Object.assign({}, cfg, {
+              setReceiving: setReceiving,
+              serialTimerPeriod: serialTimerPeriod,
+            }),
+          )
         : null;
     if (!pokeySioApi) throw new Error("A8EPokeySio is not loaded");
 
-    // --- POKEY audio (ported from Pokey.c; still simplified, but cycle-based) ---
-    const POKEY_FP_ONE = 4294967296; // 1<<32 as an exact integer.
+    // --- Clocks, timers and noise generators; match Pokey.c ---
+
+    // Cycles from the clock pulse that makes a timer underflow until IRQST
+    // shows it. The counter is reloaded one cycle earlier (AHRM 5.2, 5.3).
+    const TIMER_FIRE_DELAY = 5;
+    // A linked high timer underflows three cycles after its low timer.
+    const TIMER_LINK_DELAY = 3;
+    // STIMER reloads the counters three cycles after the write.
+    const STIMER_RELOAD_DELAY = 3;
+
+    // The polynomial counters shift once per cycle, so their outputs only
+    // depend on the time since initialization mode ended (AHRM 5.5). RANDOM
+    // shows eight bits of the 9- or 17-bit counter; the audio circuits see its
+    // inverted bit 0.
+    const RANDOM9 = new Uint8Array(511);
+    const RANDOM17 = new Uint8Array(131071);
+    for (let i = 0, l9 = 0x1ff, l17 = 0x1ffff; i < RANDOM17.length; i++) {
+      if (i < RANDOM9.length) {
+        RANDOM9[i] = l9 >> 1;
+        l9 = (l9 >> 1) | (((l9 ^ (l9 >> 5)) & 1) << 8);
+      }
+      RANDOM17[i] = l17;
+      l17 =
+        ((l17 >> 1) & 0xff7f) |
+        ((((l17 >> 8) ^ (l17 >> 13)) & 1) << 7) |
+        ((l17 & 1) << 16);
+    }
+    const POLY4 = [0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 1];
+    // The 5-bit pattern of AHRM 5.5 inverted: the audio circuits see a
+    // constant 1 in initialization mode.
+    const POLY5 = [
+      1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0,
+      1, 0, 1, 1, 0, 0,
+    ];
+
+    // Shifts of the polynomial counters up to a cycle. The first one shows two
+    // cycles after the write that ends initialization mode: STA SKCTL + LDA
+    // RANDOM reads $1F (AHRM 5.5).
+    function polyShifts(pokey, cycle) {
+      return Math.max(0, cycle - pokey.clockStart - 1);
+    }
+
+    function randomAt(ctx, shifts) {
+      return ctx.sram[IO_AUDCTL_ALLPOT] & 0x80
+        ? RANDOM9[shifts % RANDOM9.length]
+        : RANDOM17[shifts % RANDOM17.length];
+    }
+
+    function readRandom(ctx) {
+      return randomAt(ctx, polyShifts(ctx.ioData.pokey, currentCycle(ctx)));
+    }
+
+    // AUDCTL bits 4 and 3 link channels 1+2 and 3+4 (index 1 and 3 is high).
+    function isLinkedHigh(ctx, channel) {
+      const audctl = ctx.sram[IO_AUDCTL_ALLPOT];
+      return (
+        (channel === 1 && (audctl & 0x10) !== 0) ||
+        (channel === 3 && (audctl & 0x08) !== 0)
+      );
+    }
+
+    // Cycles between two pulses of a channel's clock: AUDCTL bits 6 and 5 give
+    // channels 1 and 3 the machine clock, bit 0 selects 15 or 64 kHz (AHRM 5.4).
+    function clockPeriod(ctx, channel) {
+      const audctl = ctx.sram[IO_AUDCTL_ALLPOT];
+      if (channel === 0 && audctl & 0x40) return 1;
+      if (channel === 2 && audctl & 0x20) return 1;
+      return audctl & 0x01 ? CYCLES_PER_LINE : 28;
+    }
+
+    // First pulse of a clock at or after a cycle. The 64 and 15 kHz clocks are
+    // free-running: only initialization mode stops and resets them, and they
+    // pulse 19 and 78 cycles after it ends (AHRM 5.2).
+    function nextClockPulse(pokey, period, cycle) {
+      if (period === 1) return cycle;
+      if (pokey.clockStart === CYCLE_NEVER) return CYCLE_NEVER;
+      const first = pokey.clockStart + (period === 28 ? 19 : 78);
+      if (cycle <= first) return first;
+      return first + Math.ceil((cycle - first) / period) * period;
+    }
+
+    // Asynchronous receive mode (SKCTL bit 4) holds timers 3 and 4 in reset
+    // until a start bit arrives (AHRM 5.6).
+    function isHeldInReset(ctx, channel) {
+      return (
+        channel >= 2 &&
+        (ctx.sram[IO_SKCTL_SKSTAT] & 0x10) !== 0 &&
+        !ctx.ioData.pokey.receiving
+      );
+    }
+
+    // Let a counter run on from a cycle with its `count` pulses to go. A linked
+    // high timer has no clock of its own: its low timer counts it down.
+    function startTimer(ctx, index, cycle) {
+      const channel = ctx.ioData.pokey.channels[index];
+      if (isLinkedHigh(ctx, index) || isHeldInReset(ctx, index)) {
+        channel.fire = CYCLE_NEVER;
+        return;
+      }
+      const period = clockPeriod(ctx, index);
+      channel.fire =
+        nextClockPulse(ctx.ioData.pokey, period, cycle) +
+        (channel.count - 1) * period +
+        TIMER_FIRE_DELAY;
+    }
+
+    // AUDF = N counts N + 1 pulses; it is read only here (AHRM 5.3).
+    function reloadTimer(ctx, index, cycle) {
+      ctx.ioData.pokey.channels[index].count =
+        ctx.sram[IO_AUDF1_POT0 + 2 * index] + 1;
+      startTimer(ctx, index, cycle);
+    }
+
+    // STIMER and the two-tone resync reload a counter without firing it, but
+    // come too late for an underflow that shows by the reload cycle (AHRM 5.3,
+    // 5.6).
+    function forceReload(ctx, index, cycle) {
+      const channel = ctx.ioData.pokey.channels[index];
+      channel.reload = cycle;
+      if (channel.fire > cycle) reloadTimer(ctx, index, cycle);
+    }
+
+    // AUDCTL and SKCTL switch the clocks under the running counters. Take the
+    // pulses still to go before the change...
+    function stopTimers(ctx, cycle) {
+      const pokey = ctx.ioData.pokey;
+      for (let i = 0; i < 4; i++) {
+        const channel = pokey.channels[i];
+        if (channel.fire === CYCLE_NEVER || channel.count === 0) continue;
+        const period = clockPeriod(ctx, i);
+        const lastPulse = channel.fire - TIMER_FIRE_DELAY;
+        channel.count =
+          lastPulse > cycle
+            ? (lastPulse - nextClockPulse(pokey, period, cycle + 1)) / period + 1
+            : 0;
+      }
+    }
+
+    // ...and count them with the new clock after it.
+    function restartTimers(ctx, cycle) {
+      for (let i = 0; i < 4; i++) {
+        if (ctx.ioData.pokey.channels[i].count !== 0) {
+          startTimer(ctx, i, cycle + 1);
+        }
+      }
+    }
+
+    // Start over from the registers, for snapshots without POKEY's own state.
+    function restartAllTimers(ctx, cycle) {
+      const pokey = ctx.ioData.pokey;
+      const init = (ctx.sram[IO_SKCTL_SKSTAT] & 0x03) === 0;
+      pokey.lastCycle = cycle;
+      pokey.clockStart = init ? CYCLE_NEVER : cycle;
+      for (let i = 0; i < 4; i++) {
+        reloadTimer(ctx, i, cycle);
+      }
+      updateTimerEvent(ctx);
+    }
+
+    // A timer pulse clocks the noise/tone flip-flop (AHRM 5.3, Table 8). It
+    // does so in volume-only mode as well, where the output just is not used.
+    // The noise reaches channels 1 to 4 one clock apart (AHRM 5.5).
+    function clockOutput(ctx, index, cycle) {
+      const pokey = ctx.ioData.pokey;
+      const channel = pokey.channels[index];
+      const audc = ctx.sram[IO_AUDC1_POT1 + 2 * index];
+      const audctl = ctx.sram[IO_AUDCTL_ALLPOT];
+      const shifts = Math.max(0, polyShifts(pokey, cycle) - index);
+
+      if (audc & 0x80 || POLY5[shifts % 31]) {
+        if (audc & 0x20) channel.output ^= 1;
+        else if (audc & 0x40) channel.output = POLY4[shifts % 15];
+        else channel.output = ~randomAt(ctx, shifts) & 1;
+      }
+
+      // Channels 3 and 4 clock the high-pass flip-flops of 1 and 2.
+      if (index === 2 && audctl & 0x04) pokey.highPass[0] = pokey.channels[0].output;
+      if (index === 3 && audctl & 0x02) pokey.highPass[1] = pokey.channels[1].output;
+    }
+
+    const TIMER_IRQS = [cfg.IRQ_TIMER_1, cfg.IRQ_TIMER_2, 0, cfg.IRQ_TIMER_4];
+
+    function fireTimer(ctx, index, cycle) {
+      const channels = ctx.ioData.pokey.channels;
+      const channel = channels[index];
+      const skctl = ctx.sram[IO_SKCTL_SKSTAT];
+      const forced = channel.reload >= cycle;
+      const reload = forced ? channel.reload : cycle - 1;
+
+      if (!forced && index < 3 && isLinkedHigh(ctx, index + 1)) {
+        // A linked low timer is not reloaded; it wraps around and counts the
+        // high timer down, which then reloads both (AHRM 5.3).
+        const high = channels[index + 1];
+        channel.count = 256;
+        startTimer(ctx, index, cycle - TIMER_FIRE_DELAY + 1);
+        if (high.count !== 0 && --high.count === 0) {
+          high.fire = cycle + TIMER_LINK_DELAY;
+        }
+      } else {
+        reloadTimer(ctx, index, reload);
+      }
+
+      if (isLinkedHigh(ctx, index)) reloadTimer(ctx, index - 1, reload);
+
+      clockOutput(ctx, index, cycle);
+      if (TIMER_IRQS[index]) raisePokeyIrq(ctx, TIMER_IRQS[index]);
+
+      // Two-tone mode (SKCTL bit 3) resyncs timers 1 and 2 two cycles after a
+      // reload of timer 2, or of timer 1 while the serial output sends a 1. The
+      // data bits of a cassette transfer are not modeled; the output idles at 1
+      // unless the force break bit is set (AHRM 5.6).
+      if (skctl & 0x08 && (index === 1 || (index === 0 && !(skctl & 0x80)))) {
+        forceReload(ctx, 0, cycle + 1);
+        forceReload(ctx, 1, cycle + 1);
+      }
+    }
+
+    // Schedule the next timer underflow that can raise an enabled IRQ. Linking
+    // and two-tone mode tie the two timers of a pair together, so watch both.
+    function updateTimerEvent(ctx) {
+      const io = ctx.ioData;
+      const channels = io.pokey.channels;
+      const irqen = ctx.sram[IO_IRQEN_IRQST];
+      let next = CYCLE_NEVER;
+      if (irqen & (cfg.IRQ_TIMER_1 | cfg.IRQ_TIMER_2)) {
+        next = Math.min(channels[0].fire, channels[1].fire);
+      }
+      if (irqen & cfg.IRQ_TIMER_4) {
+        next = Math.min(next, channels[2].fire, channels[3].fire);
+      }
+      io.pokeyTimerCycle = next;
+      cycleTimedEventUpdate(ctx);
+    }
+
+    // The period of timer 2 or 4, the serial output clocks, or 0 while its
+    // clock is stopped (AHRM 5.3).
+    function serialTimerPeriod(ctx, index) {
+      const sram = ctx.sram;
+      let divisor = sram[IO_AUDF1_POT0 + 2 * index] + 1;
+      let period = clockPeriod(ctx, index);
+      if (isLinkedHigh(ctx, index)) {
+        divisor = (divisor - 1) * 256 + sram[IO_AUDF1_POT0 + 2 * (index - 1)] + 1;
+        period = clockPeriod(ctx, index - 1);
+        if (period === 1) return divisor + 6;
+      }
+      return ctx.ioData.pokey.clockStart === CYCLE_NEVER ? 0 : divisor * period;
+    }
+
+    // --- Audio output ---
+
+    // Channel DAC output in 0.01 V steps: the volume bits weigh 0.12, 0.26,
+    // 0.56 and 1.12 V (AHRM E.2).
+    const CHANNEL_LEVEL = [
+      0, 12, 26, 38, 56, 68, 82, 94, 112, 124, 138, 150, 168, 180, 194, 206,
+    ];
+    const MIX_LEVEL_MAX = 206 * 4;
+    // The summed DAC output saturates (AHRM E.2): linear up to 14% of the
+    // four-channel maximum, then exponential. Maps the level sum to 0..1.
+    const MIX_OUTPUT = new Float64Array(MIX_LEVEL_MAX + 1);
+    for (let i = 0; i <= MIX_LEVEL_MAX; i++) {
+      const x = i / MIX_LEVEL_MAX;
+      MIX_OUTPUT[i] =
+        x <= 0.14
+          ? 2.171 * x
+          : 2.171 * (0.14 + (1 - Math.exp(-2.85 * (x - 0.14))) / 2.85);
+    }
+
+    // CONSOL bit 3 against the POKEY output, about one channel at volume 8. The
+    // AHRM gives no figure (E.4).
+    const SPEAKER_LEVEL = 0.3;
     const POKEY_MIX_GAIN = 0.75;
-    const POKEY_DC_BLOCK_HZ = 20.0;
+
+    function mixLevel(ctx) {
+      const pokey = ctx.ioData.pokey;
+      let sum = 0;
+      for (let i = 0; i < 4; i++) {
+        const audc = ctx.sram[IO_AUDC1_POT1 + 2 * i];
+        let output = pokey.channels[i].output;
+        // The high-pass flip-flop is 1 while its filter is off, which inverts
+        // channels 1 and 2 (AHRM 5.3).
+        if (i < 2) output ^= pokey.highPass[i];
+        if (output || audc & 0x10) sum += CHANNEL_LEVEL[audc & 0x0f];
+      }
+      return MIX_OUTPUT[sum];
+    }
+
+    function emitSample(st, level, speaker) {
+      // The first amplifier stage couples POKEY with a time constant of 2.6 ms,
+      // the second one POKEY and the speaker line with 24.7 ms, and that one
+      // clips its input (AHRM E.3-E.5).
+      st.stage1Level += (level - st.stage1Level) * st.stage1Rate;
+      let signal = level - st.stage1Level + speaker;
+      st.stage2Level += (signal - st.stage2Level) * st.stage2Rate;
+      signal = Math.max(-0.5, Math.min(0.65, signal - st.stage2Level));
+
+      st.samples[st.sampleCount++] = signal * POKEY_MIX_GAIN;
+      if (st.sampleCount === st.samples.length) flushSamples(st);
+    }
+
+    function flushSamples(st) {
+      pokeyAudioRingWrite(st, st.samples, st.sampleCount);
+      st.sampleCount = 0;
+      pokeyAudioAdjustRate(st);
+    }
+
+    // Steer the ring towards its target level with slightly longer or shorter
+    // samples.
+    function pokeyAudioAdjustRate(st) {
+      const base = st.cyclesPerSampleBase;
+      const target = st.targetBufferSamples;
+      const fill = st.ringCount + Math.max(0, st.externalFillLevelSamples);
+      const deadband = Math.max(64, target / POKEY_AUDIO_FILL_DEADBAND_DIVISOR);
+      let delta = fill - target;
+      if (Math.abs(delta) < deadband) delta = 0;
+      delta = Math.max(-1, Math.min(1, delta / target));
+      const wanted = base * (1 + delta / POKEY_AUDIO_MAX_ADJUST_DIVISOR);
+      const slew = base / POKEY_AUDIO_CPS_SLEW_DIVISOR;
+      st.cyclesPerSample = Math.max(
+        st.cyclesPerSample - slew,
+        Math.min(st.cyclesPerSample + slew, wanted),
+      );
+    }
+
+    // Everything that shapes the output is constant up to the cycle.
+    function render(ctx, cycle) {
+      const pokey = ctx.ioData.pokey;
+      const st = ctx.ioData.pokeyAudio;
+      let cycles = cycle - pokey.lastCycle;
+      pokey.lastCycle = cycle;
+      if (!st || cycles === 0) return;
+
+      const level = mixLevel(ctx);
+      const speaker = ctx.sram[IO_CONSOL] & 0x08 ? 0 : SPEAKER_LEVEL;
+      while (st.sampleCycles + cycles >= st.cyclesPerSample) {
+        const length = st.cyclesPerSample;
+        const part = length - st.sampleCycles;
+        emitSample(
+          st,
+          (st.samplePokey + level * part) / length,
+          (st.sampleSpeaker + speaker * part) / length,
+        );
+        cycles -= part;
+        st.sampleCycles = 0;
+        st.samplePokey = 0;
+        st.sampleSpeaker = 0;
+      }
+      st.sampleCycles += cycles;
+      st.samplePokey += level * cycles;
+      st.sampleSpeaker += speaker * cycles;
+    }
+
+    // Bring the timers and the audio output up to a cycle. Call it before a
+    // register write changes what they do from there on.
+    function pokeySync(ctx, cycle) {
+      const pokey = ctx.ioData.pokey;
+      if (cycle <= pokey.lastCycle) return;
+
+      const channels = pokey.channels;
+      for (;;) {
+        let next = 0;
+        for (let i = 1; i < 4; i++) {
+          if (channels[i].fire < channels[next].fire) next = i;
+        }
+        const fire = channels[next].fire;
+        if (fire > cycle) break;
+        render(ctx, fire);
+        fireTimer(ctx, next, fire);
+      }
+      render(ctx, cycle);
+      updateTimerEvent(ctx);
+    }
+
+    function audctlWrite(ctx, value) {
+      const pokey = ctx.ioData.pokey;
+      const now = currentCycle(ctx);
+      pokeySync(ctx, now);
+      stopTimers(ctx, now);
+      ctx.sram[IO_AUDCTL_ALLPOT] = value;
+      // A disabled high-pass filter holds its flip-flop at 1.
+      if (!(value & 0x04)) pokey.highPass[0] = 1;
+      if (!(value & 0x02)) pokey.highPass[1] = 1;
+      restartTimers(ctx, now);
+      updateTimerEvent(ctx);
+    }
+
+    // All timers reload without firing and the output flip-flops go to 1. The
+    // 15 and 64 kHz clocks keep their phase (AHRM 5.3).
+    function stimerWrite(ctx) {
+      const now = currentCycle(ctx);
+      pokeySync(ctx, now);
+      for (let i = 0; i < 4; i++) {
+        ctx.ioData.pokey.channels[i].output = 1;
+        forceReload(ctx, i, now + STIMER_RELOAD_DELAY);
+      }
+      updateTimerEvent(ctx);
+    }
+
+    function skctlWrite(ctx, value) {
+      const pokey = ctx.ioData.pokey;
+      const now = currentCycle(ctx);
+      const wasHeld = isHeldInReset(ctx, 3);
+      const init = (value & 0x03) === 0;
+
+      pokeySync(ctx, now);
+      pokeyPotUpdate(ctx);
+      stopTimers(ctx, now);
+      ctx.sram[IO_SKCTL_SKSTAT] = value;
+
+      // Initialization mode holds the 15/64 kHz clocks, the polynomial counters
+      // and the serial port in reset (AHRM 5.2).
+      if (init) {
+        pokeySioApi.serialReset(ctx);
+        pokey.clockStart = CYCLE_NEVER;
+      } else if (pokey.clockStart === CYCLE_NEVER) {
+        pokey.clockStart = now;
+      }
+
+      restartTimers(ctx, now);
+      if (wasHeld || isHeldInReset(ctx, 3)) {
+        reloadTimer(ctx, 2, now);
+        reloadTimer(ctx, 3, now);
+      }
+      updateTimerEvent(ctx);
+      potAlignScan(ctx);
+      scanKeyboard(ctx);
+    }
+
+    // The serial input shift register is busy from the start bit to the stop
+    // bit (SKSTAT bit 1). In asynchronous receive mode timers 3 and 4 run just
+    // that long, which gives the sound of a disk load (AHRM 5.6).
+    function setReceiving(ctx, receiving) {
+      const pokey = ctx.ioData.pokey;
+      if (receiving) ctx.ram[IO_SKCTL_SKSTAT] &= ~0x02;
+      else ctx.ram[IO_SKCTL_SKSTAT] |= 0x02;
+      if (pokey.receiving === receiving) return;
+
+      pokeySync(ctx, currentCycle(ctx));
+      pokey.receiving = receiving;
+      if (ctx.sram[IO_SKCTL_SKSTAT] & 0x10) {
+        reloadTimer(ctx, 2, pokey.lastCycle);
+        reloadTimer(ctx, 3, pokey.lastCycle);
+        updateTimerEvent(ctx);
+      }
+    }
+
+    // --- Keyboard ---
+
+    // Scan the key matrix. A key registers only while it is the only one down,
+    // and it stays the pressed key until it is released (AHRM 5.8, debounce
+    // on). The scan runs at once instead of over many 15 kHz clocks. With SKCTL
+    // bit 1 off it stops: no key counts as pressed and the Shift bit freezes.
+    function scanKeyboard(ctx) {
+      const io = ctx.ioData;
+      const ram = ctx.ram;
+
+      if (!(ctx.sram[IO_SKCTL_SKSTAT] & 0x02)) {
+        io.pressedKey = -1;
+        ram[IO_SKCTL_SKSTAT] |= 0x04;
+        return;
+      }
+
+      if (io.shiftKeyDown) ram[IO_SKCTL_SKSTAT] &= ~0x08;
+      else ram[IO_SKCTL_SKSTAT] |= 0x08;
+
+      if (io.pressedKey >= 0 && io.keyMatrix[io.pressedKey]) return;
+
+      io.pressedKey = -1;
+      ram[IO_SKCTL_SKSTAT] |= 0x04;
+      const key = io.keyMatrix.findIndex(Boolean);
+      if (key < 0 || io.keyMatrix.some((state, i) => state && i !== key)) return;
+
+      // A new key while the keyboard IRQ is still pending is an overrun.
+      if (!(ram[IO_IRQEN_IRQST] & cfg.IRQ_OTHER_KEY_PRESSED)) {
+        ram[IO_SKCTL_SKSTAT] &= ~0x40;
+      }
+
+      io.pressedKey = key;
+      ram[IO_STIMER_KBCODE] = (io.keyMatrix[key] & 0xc0) | key;
+      ram[IO_SKCTL_SKSTAT] &= ~0x04;
+      raisePokeyIrq(ctx, cfg.IRQ_OTHER_KEY_PRESSED);
+    }
+
+    // Keys as they close and open contacts in the key matrix; bits 6 and 7 of
+    // the key code are the Shift and Control state.
+    function keyDown(ctx, keyCode) {
+      ctx.ioData.keyMatrix[keyCode & 0x3f] = (keyCode & 0xc0) | 0x01;
+      scanKeyboard(ctx);
+    }
+
+    function keyUp(ctx, keyCode) {
+      ctx.ioData.keyMatrix[keyCode & 0x3f] = 0;
+      scanKeyboard(ctx);
+    }
+
+    function shiftKey(ctx, down) {
+      ctx.ioData.shiftKeyDown = down;
+      scanKeyboard(ctx);
+    }
+
+    function breakKey(ctx) {
+      if (ctx.sram[IO_SKCTL_SKSTAT] & 0x02) {
+        raisePokeyIrq(ctx, cfg.IRQ_BREAK_KEY_PRESSED);
+      }
+    }
+
+    function releaseAllKeys(ctx) {
+      ctx.ioData.keyMatrix.fill(0);
+      ctx.ioData.shiftKeyDown = false;
+      scanKeyboard(ctx);
+    }
+
+    // --- Audio sample buffer ---
     const POKEY_AUDIO_RING_SIZE = 4096; // power-of-two
     const POKEY_AUDIO_TARGET_BUFFER_SAMPLES = 1024;
-    const POKEY_AUDIO_ENABLE_ADAPTIVE_SYNC = true;
     const POKEY_AUDIO_MAX_ADJUST_DIVISOR = 200; // +/-0.5%
     const POKEY_AUDIO_FILL_DEADBAND_DIVISOR = 8; // +/-12.5% fill deadband
-    const POKEY_AUDIO_CPS_SLEW_DIVISOR = 1000; // max cps delta per sync (~0.1%)
+    const POKEY_AUDIO_CPS_SLEW_DIVISOR = 1000; // max change per adjustment (~0.1%)
 
     function pokeyAudioCreateState(sampleRate) {
-      const ringSize = POKEY_AUDIO_RING_SIZE;
       const st = {
         sampleRate: sampleRate || 48000,
-        cpuHzBase: ATARI_CPU_HZ,
-        cpuHz: ATARI_CPU_HZ,
-        cyclesPerSampleFp: 0,
-        cyclesPerSampleFpBase: 0,
         targetBufferSamples: POKEY_AUDIO_TARGET_BUFFER_SAMPLES,
         externalFillLevelSamples: -1,
-        lastCycle: 0,
-        samplePhaseFp: 0,
-        sampleAccum: 0,
-        sampleAccumCount: 0,
-        mixGain: POKEY_MIX_GAIN,
-        dcBlockR: 0.0,
-        dcBlockX1: 0.0,
-        dcBlockY1: 0.0,
 
-        lfsr17: 0x1ffff,
-        lfsr9: 0x01ff,
-        lfsr5: 0x00,
-        lfsr4: 0x00,
-        hp1Latch: 0,
-        hp2Latch: 0,
+        // The sample being built: its length in cycles, the cycles covered so
+        // far and the levels summed over them.
+        cyclesPerSample: 0,
+        cyclesPerSampleBase: 0,
+        sampleCycles: 0,
+        samplePokey: 0,
+        sampleSpeaker: 0,
 
-        audctl: 0x00,
-        skctl: 0x00,
+        // AC coupling of the two amplifier stages (AHRM E.3, E.5).
+        stage1Rate: 0,
+        stage1Level: 0,
+        stage2Rate: 0,
+        stage2Level: 0,
 
-        channels: [
-          {
-            audf: 0,
-            audc: 0,
-            counter: 1,
-            output: 0,
-            clkDivCycles: 28,
-            clkAccCycles: 0,
-          },
-          {
-            audf: 0,
-            audc: 0,
-            counter: 1,
-            output: 0,
-            clkDivCycles: 28,
-            clkAccCycles: 0,
-          },
-          {
-            audf: 0,
-            audc: 0,
-            counter: 1,
-            output: 0,
-            clkDivCycles: 28,
-            clkAccCycles: 0,
-          },
-          {
-            audf: 0,
-            audc: 0,
-            counter: 1,
-            output: 0,
-            clkDivCycles: 28,
-            clkAccCycles: 0,
-          },
-        ],
-
-        ring: new Float32Array(ringSize),
-        ringSize: ringSize,
-        ringMask: ringSize - 1,
+        samples: new Float32Array(128), // finished ones on their way to the ring
+        sampleCount: 0,
+        ring: new Float32Array(POKEY_AUDIO_RING_SIZE),
+        ringSize: POKEY_AUDIO_RING_SIZE,
+        ringMask: POKEY_AUDIO_RING_SIZE - 1,
         ringRead: 0,
         ringWrite: 0,
         ringCount: 0,
         lastSample: 0.0,
       };
-
-      pokeyAudioRecomputeCyclesPerSample(st);
-      pokeyAudioRecomputeDcBlock(st);
-      pokeyAudioRecomputeClocks(st.channels, st.audctl);
+      st.stage1Rate = 1 - Math.exp(-1 / (0.0026 * st.sampleRate));
+      st.stage2Rate = 1 - Math.exp(-1 / (0.0247 * st.sampleRate));
+      pokeyAudioSetTurbo(st, false);
       return st;
-    }
-
-    function pokeyAudioRecomputeCyclesPerSample(st) {
-      if (!st) return;
-      const sr = st.sampleRate || 48000;
-      const hz = st.cpuHz || ATARI_CPU_HZ;
-      let cps = Math.floor((hz * POKEY_FP_ONE) / sr);
-      if (cps < 1) cps = 1;
-      st.cyclesPerSampleFpBase = cps;
-      st.cyclesPerSampleFp = cps;
-    }
-
-    function pokeyAudioRecomputeDcBlock(st) {
-      if (!st) return;
-      let sr = st.sampleRate || 48000;
-      if (sr < 1) sr = 1;
-      let r = Math.exp((-2.0 * Math.PI * POKEY_DC_BLOCK_HZ) / sr);
-      if (!(r >= 0.0)) r = 0.0;
-      if (r >= 0.999999) r = 0.999999;
-      st.dcBlockR = r;
-    }
-
-    function pokeyAudioApplyDcBlock(st, sample) {
-      const out = sample - st.dcBlockX1 + st.dcBlockR * st.dcBlockY1;
-      st.dcBlockX1 = sample;
-      st.dcBlockY1 = out;
-      return out;
     }
 
     function pokeyAudioSetTargetBufferSamples(st, n) {
@@ -174,10 +600,12 @@
       st.externalFillLevelSamples = hint;
     }
 
+    // Turbo runs the machine four times as fast, so a sample covers four times
+    // the cycles.
     function pokeyAudioSetTurbo(st, turbo) {
       if (!st) return;
-      st.cpuHz = (st.cpuHzBase || ATARI_CPU_HZ) * (turbo ? 4 : 1);
-      pokeyAudioRecomputeCyclesPerSample(st);
+      st.cyclesPerSampleBase = (ATARI_CPU_HZ * (turbo ? 4 : 1)) / st.sampleRate;
+      st.cyclesPerSample = st.cyclesPerSampleBase;
     }
 
     function pokeyAudioRingWrite(st, samples, count) {
@@ -237,6 +665,7 @@
 
     function pokeyAudioDrain(st, maxSamples) {
       if (!st) return null;
+      flushSamples(st);
       let n = st.ringCount | 0;
       if (n <= 0) return null;
       if (maxSamples && n > maxSamples) n = maxSamples | 0;
@@ -248,6 +677,7 @@
 
     function pokeyAudioClear(st) {
       if (!st) return;
+      st.sampleCount = 0;
       st.ringRead = 0;
       st.ringWrite = 0;
       st.ringCount = 0;
@@ -256,666 +686,20 @@
 
     function pokeyAudioResetState(st) {
       if (!st) return;
-      st.lastCycle = 0;
-      st.samplePhaseFp = 0;
-      st.sampleAccum = 0;
-      st.sampleAccumCount = 0;
-      st.mixGain = POKEY_MIX_GAIN;
-      st.dcBlockX1 = 0.0;
-      st.dcBlockY1 = 0.0;
-      st.lfsr17 = 0x1ffff;
-      st.lfsr9 = 0x01ff;
-      st.lfsr5 = 0x00;
-      st.lfsr4 = 0x00;
-      st.hp1Latch = 0;
-      st.hp2Latch = 0;
-      st.audctl = 0x00;
-      st.skctl = 0x00;
-      for (let i = 0; i < 4; i++) {
-        const ch = st.channels[i];
-        ch.audf = 0;
-        ch.audc = 0;
-        ch.counter = 1;
-        ch.output = 0;
-        ch.clkDivCycles = 28;
-        ch.clkAccCycles = 0;
-      }
-      pokeyAudioRecomputeClocks(st.channels, st.audctl);
+      st.sampleCycles = 0;
+      st.samplePokey = 0;
+      st.sampleSpeaker = 0;
+      st.stage1Level = 0;
+      st.stage2Level = 0;
       pokeyAudioClear(st);
-    }
-
-    function pokeyAudioRecomputeClocks(channels, audctl) {
-      const base = audctl & 0x01 ? CYCLES_PER_LINE : 28;
-      channels[0].clkDivCycles = audctl & 0x40 ? 1 : base;
-      channels[1].clkDivCycles = base;
-      channels[2].clkDivCycles = audctl & 0x20 ? 1 : base;
-      channels[3].clkDivCycles = base;
-    }
-
-    // Polynomial counter steps; match PokeyAudio_Poly*Step() in Pokey.c.
-    function pokeyPoly4Step(l4) {
-      return ((l4 << 1) | (~(((l4 >>> 2) ^ (l4 >>> 3)) & 1) & 1)) & 0x0f;
-    }
-
-    function pokeyPoly5Step(l5) {
-      return ((l5 << 1) | (~(((l5 >>> 2) ^ (l5 >>> 4)) & 1) & 1)) & 0x1f;
-    }
-
-    function pokeyPoly9Step(l9) {
-      return ((l9 >>> 1) | (((l9 ^ (l9 >>> 5)) & 1) << 8)) & 0x1ff;
-    }
-
-    function pokeyPoly17Step(l17) {
-      const in8 = ((l17 >>> 8) ^ (l17 >>> 13)) & 1;
-      const in0 = l17 & 1;
-      l17 = l17 >>> 1;
-      l17 = (l17 & 0xff7f) | (in8 << 7);
-      return ((l17 & 0xffff) | (in0 << 16)) & 0x1ffff;
-    }
-
-    // Advance a counter by n steps; an N-bit counter repeats every 2^N - 1
-    // steps (AHRM 5.5).
-    function pokeyPolyAdvance(value, n, period, step) {
-      for (let i = n % period; i > 0; i--) value = step(value);
-      return value;
-    }
-
-    function pokeyAudioPolyStep(st) {
-      st.lfsr4 = pokeyPoly4Step(st.lfsr4);
-      st.lfsr5 = pokeyPoly5Step(st.lfsr5);
-      st.lfsr9 = pokeyPoly9Step(st.lfsr9);
-      st.lfsr17 = pokeyPoly17Step(st.lfsr17);
-    }
-
-    function pokeyAudioPoly17Bit(st, audctl) {
-      return (audctl & 0x80 ? st.lfsr9 : st.lfsr17) & 1 & 1;
-    }
-
-    function pokeyAudioChannelClockOut(st, ch, audctl) {
-      const audc = ch.audc & 0xff;
-      const volOnly = (audc & 0x10) !== 0;
-      if (volOnly) {
-        ch.output = 1;
-        return;
-      }
-
-      const dist = (audc >>> 5) & 0x07;
-      if (dist <= 3) {
-        if ((st.lfsr5 & 1) === 0) return;
-      }
-
-      switch (dist) {
-        case 0:
-        case 4:
-          ch.output = pokeyAudioPoly17Bit(st, audctl) & 1;
-          break;
-        case 2:
-        case 6:
-          ch.output = st.lfsr4 & 1;
-          break;
-        default:
-          ch.output = (ch.output ^ 1) & 1;
-          break;
-      }
-    }
-
-    function pokeyAudioChannelTick(st, ch, audctl) {
-      if (ch.counter > 0) ch.counter = (ch.counter - 1) | 0;
-      if (ch.counter !== 0) return 0;
-
-      let reload = ((ch.audf & 0xff) + 1) | 0;
-      if (ch === st.channels[0] && audctl & 0x40)
-        {reload = ((ch.audf & 0xff) + 4) | 0;}
-      if (ch === st.channels[2] && audctl & 0x20)
-        {reload = ((ch.audf & 0xff) + 4) | 0;}
-      if (!reload) reload = 1;
-      ch.counter = reload;
-
-      pokeyAudioChannelClockOut(st, ch, audctl);
-      return 1;
-    }
-
-    function pokeyAudioPairTick(st, chLow, chHigh, audctl) {
-      const period = (((chHigh.audf & 0xff) << 8) | (chLow.audf & 0xff)) >>> 0;
-
-      if (chHigh.counter > 0) chHigh.counter = (chHigh.counter - 1) | 0;
-      if (chHigh.counter !== 0) return 0;
-
-      let reload = (period + 1) >>> 0;
-      if (chLow === st.channels[0] && audctl & 0x40)
-        {reload = (period + 7) >>> 0;}
-      if (chLow === st.channels[2] && audctl & 0x20)
-        {reload = (period + 7) >>> 0;}
-      if (!reload) reload = 1;
-      chHigh.counter = reload | 0;
-
-      pokeyAudioChannelClockOut(st, chHigh, audctl);
-      return 1;
-    }
-
-    function pokeyAudioStepCpuCycle(st) {
-      const audctl = st.audctl & 0xff;
-      const pair12 = (audctl & 0x10) !== 0;
-      const pair34 = (audctl & 0x08) !== 0;
-      let pulse2 = 0;
-      let pulse3 = 0;
-      // Initialization mode (SKCTL bits 0-1 = 0) holds the polynomial counters
-      // and the 15/64 kHz clocks in reset; channels clocked at 1.79 MHz keep
-      // counting (AHRM 5.2).
-      const init = (st.skctl & 0x03) === 0;
-
-      if (!init) pokeyAudioPolyStep(st);
-
-      if (pair12) {
-        if (st.channels[0].clkDivCycles === 1) {
-          pokeyAudioPairTick(st, st.channels[0], st.channels[1], audctl);
-        } else if (!init) {
-          st.channels[0].clkAccCycles = (st.channels[0].clkAccCycles + 1) | 0;
-          if (st.channels[0].clkAccCycles >= st.channels[0].clkDivCycles) {
-            st.channels[0].clkAccCycles =
-              (st.channels[0].clkAccCycles - st.channels[0].clkDivCycles) | 0;
-            pokeyAudioPairTick(st, st.channels[0], st.channels[1], audctl);
-          }
-        }
-      } else {
-        for (let i = 0; i < 2; i++) {
-          const ch = st.channels[i];
-          if (ch.clkDivCycles === 1) {
-            pokeyAudioChannelTick(st, ch, audctl);
-            continue;
-          }
-          if (init) continue;
-          ch.clkAccCycles = (ch.clkAccCycles + 1) | 0;
-          if (ch.clkAccCycles >= ch.clkDivCycles) {
-            ch.clkAccCycles = (ch.clkAccCycles - ch.clkDivCycles) | 0;
-            pokeyAudioChannelTick(st, ch, audctl);
-          }
-        }
-      }
-
-      if (pair34) {
-        // In 16-bit pair mode ch3 is a prescaler; only ch4 (chHigh) independently
-        // underflows.  pulse2 (ch3 clock used for HP filter on ch1) stays 0.
-        if (st.channels[2].clkDivCycles === 1) {
-          pulse3 = pokeyAudioPairTick(
-            st,
-            st.channels[2],
-            st.channels[3],
-            audctl,
-          );
-        } else if (!init) {
-          st.channels[2].clkAccCycles = (st.channels[2].clkAccCycles + 1) | 0;
-          if (st.channels[2].clkAccCycles >= st.channels[2].clkDivCycles) {
-            st.channels[2].clkAccCycles =
-              (st.channels[2].clkAccCycles - st.channels[2].clkDivCycles) | 0;
-            pulse3 = pokeyAudioPairTick(
-              st,
-              st.channels[2],
-              st.channels[3],
-              audctl,
-            );
-          }
-        }
-      } else {
-        for (let j = 2; j < 4; j++) {
-          const ch2 = st.channels[j];
-          if (ch2.clkDivCycles === 1) {
-            const pulse = pokeyAudioChannelTick(st, ch2, audctl);
-            if (j === 2) pulse2 = pulse;
-            else pulse3 = pulse;
-            continue;
-          }
-          if (init) continue;
-          ch2.clkAccCycles = (ch2.clkAccCycles + 1) | 0;
-          if (ch2.clkAccCycles >= ch2.clkDivCycles) {
-            ch2.clkAccCycles = (ch2.clkAccCycles - ch2.clkDivCycles) | 0;
-            const pulseOut = pokeyAudioChannelTick(st, ch2, audctl);
-            if (j === 2) pulse2 = pulseOut;
-            else pulse3 = pulseOut;
-          }
-        }
-      }
-
-      if (pulse2 && audctl & 0x04) st.hp1Latch = st.channels[0].output & 1;
-      if (pulse3 && audctl & 0x02) st.hp2Latch = st.channels[1].output & 1;
-    }
-
-    // Channel DAC output in 0.01 V steps: the volume bits weigh 0.12, 0.26,
-    // 0.56 and 1.12 V (AHRM E.2).
-    const POKEY_CHAN_LEVEL = [
-      0, 12, 26, 38, 56, 68, 82, 94, 112, 124, 138, 150, 168, 180, 194, 206,
-    ];
-    const POKEY_MIX_LEVEL_MAX = 206 * 4;
-    // The summed DAC output saturates (AHRM E.2): linear up to 14% of the
-    // four-channel maximum, then exponential. Maps the level sum to 0..1.
-    const POKEY_MIX_OUTPUT = new Float32Array(POKEY_MIX_LEVEL_MAX + 1);
-    for (let i = 0; i <= POKEY_MIX_LEVEL_MAX; i++) {
-      const x = i / POKEY_MIX_LEVEL_MAX;
-      POKEY_MIX_OUTPUT[i] =
-        x <= 0.14
-          ? 2.171 * x
-          : 2.171 * (0.14 + (1 - Math.exp(-2.85 * (x - 0.14))) / 2.85);
-    }
-
-    function pokeyAudioMixCycleSample(st) {
-      const audctl = st.audctl & 0xff;
-      const pair12 = (audctl & 0x10) !== 0;
-      const pair34 = (audctl & 0x08) !== 0;
-      const twoTone = (st.skctl & 0x08) !== 0;
-      let sum = 0;
-
-      for (let i = 0; i < 4; i++) {
-        if (i === 0 && pair12) continue;
-        if (i === 2 && pair34) continue;
-
-        const ch = st.channels[i];
-        const audc = ch.audc & 0xff;
-        const vol = audc & 0x0f;
-        if (!vol) continue;
-
-        const volOnly = (audc & 0x10) !== 0;
-        let bit = volOnly ? 1 : ch.output & 1;
-
-        // Two-tone mode (SKCTL bit 3): ch1 output ANDed with ch2 flip-flop.
-        if (i === 0 && twoTone) bit &= st.channels[1].output & 1;
-
-        if (!volOnly) {
-          if (i === 0 && audctl & 0x04) bit ^= st.hp1Latch & 1;
-          if (i === 1 && audctl & 0x02) bit ^= st.hp2Latch & 1;
-        }
-
-        sum += POKEY_CHAN_LEVEL[vol] * bit;
-      }
-
-      return POKEY_MIX_OUTPUT[sum];
-    }
-
-    function pokeyAudioNextPulseCycles(counter, clockCh, init) {
-      let c = counter | 0;
-      if (c < 1) c = 1;
-      const div = clockCh.clkDivCycles | 0;
-      if (div <= 1) return c;
-      if (init) return 0x7fffffff; // 15/64 kHz clocks stopped
-      const acc = clockCh.clkAccCycles | 0;
-      let firstTick = (div - acc) | 0;
-      if (firstTick < 1) firstTick = 1;
-      return firstTick + (c - 1) * div;
-    }
-
-    function pokeyAudioCyclesUntilNextEvent(st) {
-      const audctl = st.audctl & 0xff;
-      const pair12 = (audctl & 0x10) !== 0;
-      const pair34 = (audctl & 0x08) !== 0;
-      const init = (st.skctl & 0x03) === 0;
-      let next = 0x7fffffff;
-
-      if (pair12) {
-        const n12 = pokeyAudioNextPulseCycles(
-          st.channels[1].counter | 0,
-          st.channels[0],
-          init,
-        );
-        if (n12 < next) next = n12;
-      } else {
-        const n0 = pokeyAudioNextPulseCycles(
-          st.channels[0].counter | 0,
-          st.channels[0],
-          init,
-        );
-        const n1 = pokeyAudioNextPulseCycles(
-          st.channels[1].counter | 0,
-          st.channels[1],
-          init,
-        );
-        if (n0 < next) next = n0;
-        if (n1 < next) next = n1;
-      }
-
-      if (pair34) {
-        const n34 = pokeyAudioNextPulseCycles(
-          st.channels[3].counter | 0,
-          st.channels[2],
-          init,
-        );
-        if (n34 < next) next = n34;
-      } else {
-        const n2 = pokeyAudioNextPulseCycles(
-          st.channels[2].counter | 0,
-          st.channels[2],
-          init,
-        );
-        const n3 = pokeyAudioNextPulseCycles(
-          st.channels[3].counter | 0,
-          st.channels[3],
-          init,
-        );
-        if (n2 < next) next = n2;
-        if (n3 < next) next = n3;
-      }
-
-      if (next < 1) next = 1;
-      return next;
-    }
-
-    function pokeyAudioAdvanceClockNoPulse(ch, cycles, init) {
-      if (!cycles) return 0;
-      const div = ch.clkDivCycles | 0;
-      if (div <= 1) return cycles;
-      if (init) return 0; // 15/64 kHz clocks stopped
-      const acc = (ch.clkAccCycles | 0) + cycles;
-      const ticks = Math.floor(acc / div);
-      ch.clkAccCycles = (acc - ticks * div) | 0;
-      return ticks;
-    }
-
-    function pokeyAudioCounterDecrementNoPulse(counter, ticks) {
-      if (!ticks) return counter | 0;
-      let next = (counter | 0) - (ticks | 0);
-      if (next < 1) next = 1;
-      return next | 0;
-    }
-
-    function pokeyAudioPolyAdvance(st, n) {
-      st.lfsr4 = pokeyPolyAdvance(st.lfsr4, n, 15, pokeyPoly4Step);
-      st.lfsr5 = pokeyPolyAdvance(st.lfsr5, n, 31, pokeyPoly5Step);
-      st.lfsr9 = pokeyPolyAdvance(st.lfsr9, n, 511, pokeyPoly9Step);
-      st.lfsr17 = pokeyPolyAdvance(st.lfsr17, n, 131071, pokeyPoly17Step);
-    }
-
-    function pokeyAudioFastForwardNoPulse(st, cycles) {
-      if (!cycles) return;
-      const n = cycles;
-      if (n < 1) return;
-
-      const init = (st.skctl & 0x03) === 0;
-      if (!init) pokeyAudioPolyAdvance(st, n);
-
-      const audctl = st.audctl & 0xff;
-      const pair12 = (audctl & 0x10) !== 0;
-      const pair34 = (audctl & 0x08) !== 0;
-
-      if (pair12) {
-        const ticks12 = pokeyAudioAdvanceClockNoPulse(st.channels[0], n, init);
-        st.channels[1].counter = pokeyAudioCounterDecrementNoPulse(
-          st.channels[1].counter,
-          ticks12,
-        );
-      } else {
-        for (let c = 0; c < 2; c++) {
-          const ch = st.channels[c];
-          const ticks = pokeyAudioAdvanceClockNoPulse(ch, n, init);
-          ch.counter = pokeyAudioCounterDecrementNoPulse(ch.counter, ticks);
-        }
-      }
-
-      if (pair34) {
-        const ticks34 = pokeyAudioAdvanceClockNoPulse(st.channels[2], n, init);
-        st.channels[3].counter = pokeyAudioCounterDecrementNoPulse(
-          st.channels[3].counter,
-          ticks34,
-        );
-      } else {
-        for (let c2 = 2; c2 < 4; c2++) {
-          const ch2 = st.channels[c2];
-          const ticks2 = pokeyAudioAdvanceClockNoPulse(ch2, n, init);
-          ch2.counter = pokeyAudioCounterDecrementNoPulse(ch2.counter, ticks2);
-        }
-      }
-    }
-
-    function pokeyAudioFinalizeSample(st, sample) {
-      let out = sample * st.mixGain;
-      out = pokeyAudioApplyDcBlock(st, out);
-      if (out > 1.0) out = 1.0;
-      else if (out < -1.0) out = -1.0;
-      return out;
-    }
-
-    function pokeyAudioReloadDividerCounters(st) {
-      if (!st) return;
-
-      if (st.audctl & 0x10) {
-        const p12 =
-          (((st.channels[1].audf & 0xff) << 8) |
-            (st.channels[0].audf & 0xff)) >>>
-          0;
-        st.channels[1].counter = st.audctl & 0x40 ? p12 + 7 : p12 + 1;
-      } else {
-        st.channels[0].counter =
-          st.audctl & 0x40
-            ? (st.channels[0].audf & 0xff) + 4
-            : (st.channels[0].audf & 0xff) + 1;
-        st.channels[1].counter = ((st.channels[1].audf & 0xff) + 1) | 0;
-      }
-
-      if (st.audctl & 0x08) {
-        const p34 =
-          (((st.channels[3].audf & 0xff) << 8) |
-            (st.channels[2].audf & 0xff)) >>>
-          0;
-        st.channels[3].counter = st.audctl & 0x20 ? p34 + 7 : p34 + 1;
-      } else {
-        st.channels[2].counter =
-          st.audctl & 0x20
-            ? (st.channels[2].audf & 0xff) + 4
-            : (st.channels[2].audf & 0xff) + 1;
-        st.channels[3].counter = ((st.channels[3].audf & 0xff) + 1) | 0;
-      }
-    }
-
-    function pokeyAudioOnRegisterWrite(st, addr, v) {
-      if (!st) return;
-
-      switch (addr & 0xffff) {
-        case IO_AUDF1_POT0:
-          st.channels[0].audf = v & 0xff;
-          break;
-        case IO_AUDF2_POT2:
-          st.channels[1].audf = v & 0xff;
-          break;
-        case IO_AUDF3_POT4:
-          st.channels[2].audf = v & 0xff;
-          break;
-        case IO_AUDF4_POT6:
-          st.channels[3].audf = v & 0xff;
-          break;
-
-        case IO_AUDC1_POT1:
-          st.channels[0].audc = v & 0xff;
-          break;
-        case IO_AUDC2_POT3:
-          st.channels[1].audc = v & 0xff;
-          break;
-        case IO_AUDC3_POT5:
-          st.channels[2].audc = v & 0xff;
-          break;
-        case IO_AUDC4_POT7:
-          st.channels[3].audc = v & 0xff;
-          break;
-
-        case IO_AUDCTL_ALLPOT: {
-          st.audctl = v & 0xff;
-          pokeyAudioRecomputeClocks(st.channels, st.audctl);
-          break;
-        }
-
-        case IO_STIMER_KBCODE: {
-          // STIMER restarts POKEY timers/dividers and is used for phase sync.
-          for (let r = 0; r < 4; r++) st.channels[r].clkAccCycles = 0;
-          pokeyAudioReloadDividerCounters(st);
-          break;
-        }
-
-        case IO_SKCTL_SKSTAT: {
-          const oldSk = st.skctl & 0xff;
-          st.skctl = v & 0xff;
-          if ((oldSk ^ st.skctl) & 0x03 && (st.skctl & 0x03) === 0) {
-            // Hold RNG/audio in reset: restart polynomials and prescalers.
-            st.lfsr17 = 0x1ffff;
-            st.lfsr9 = 0x01ff;
-            st.lfsr5 = 0x00;
-            st.lfsr4 = 0x00;
-            for (let i = 0; i < 4; i++) st.channels[i].clkAccCycles = 0;
-            st.hp1Latch = 0;
-            st.hp2Latch = 0;
-          }
-          break;
-        }
-
-        default:
-          break;
-      }
-    }
-
-    function pokeyAudioSync(ctx, st, cycleCounter) {
-      if (!ctx || !st) return;
-      if (!ctx.ioData) return;
-
-      const target = cycleCounter;
-
-      if (target <= st.lastCycle) return;
-
-      let tmp = st._tmpOut;
-      if (!tmp || tmp.length !== 512) tmp = st._tmpOut = new Float32Array(512);
-
-      let tmpCount = 0;
-      let cur = st.lastCycle;
-      const cpsBase = st.cyclesPerSampleFpBase || st.cyclesPerSampleFp;
-      let cps = cpsBase;
-      if (POKEY_AUDIO_ENABLE_ADAPTIVE_SYNC) {
-        let targetFill = st.targetBufferSamples | 0;
-        if (targetFill <= 0) targetFill = 1;
-        let fillLevel = st.ringCount | 0;
-        if ((st.externalFillLevelSamples | 0) >= 0)
-          {fillLevel += st.externalFillLevelSamples | 0;}
-        let fillDelta = fillLevel - targetFill;
-        let fillDeadband = (targetFill / POKEY_AUDIO_FILL_DEADBAND_DIVISOR) | 0;
-        if (fillDeadband < 64) fillDeadband = 64;
-        if (fillDelta > -fillDeadband && fillDelta < fillDeadband) fillDelta = 0;
-        if (fillDelta > targetFill) fillDelta = targetFill;
-        else if (fillDelta < -targetFill) fillDelta = -targetFill;
-        let maxAdjust = Math.floor(cpsBase / POKEY_AUDIO_MAX_ADJUST_DIVISOR);
-        if (maxAdjust < 1) maxAdjust = 1;
-        const adjust = Math.trunc((fillDelta * maxAdjust) / targetFill);
-        let desiredCps = cpsBase + adjust;
-        if (desiredCps < cpsBase - maxAdjust) desiredCps = cpsBase - maxAdjust;
-        else if (desiredCps > cpsBase + maxAdjust) desiredCps = cpsBase + maxAdjust;
-        let cpsSlew = Math.floor(cpsBase / POKEY_AUDIO_CPS_SLEW_DIVISOR);
-        if (cpsSlew < 1) cpsSlew = 1;
-        const cpsPrev = st.cyclesPerSampleFp > 0 ? st.cyclesPerSampleFp : cpsBase;
-        if (desiredCps > cpsPrev + cpsSlew) cps = cpsPrev + cpsSlew;
-        else if (desiredCps < cpsPrev - cpsSlew) cps = cpsPrev - cpsSlew;
-        else cps = desiredCps;
-      }
-      if (cps < 1) cps = 1;
-      st.cyclesPerSampleFp = cps;
-      let samplePhase = st.samplePhaseFp;
-      if (target - cur > POKEY_AUDIO_MAX_CATCHUP_CYCLES) {
-        // Skip the audio of a long gap, but keep RANDOM on the machine clock.
-        pokeyAudioFastForwardNoPulse(
-          st,
-          target - POKEY_AUDIO_MAX_CATCHUP_CYCLES - cur,
-        );
-        cur = target - POKEY_AUDIO_MAX_CATCHUP_CYCLES;
-      }
-
-      while (cur < target) {
-        const remaining = target - cur;
-        let runCycles = remaining;
-        const nextEvent = pokeyAudioCyclesUntilNextEvent(st);
-        if (nextEvent < runCycles) runCycles = nextEvent;
-
-        const level = pokeyAudioMixCycleSample(st);
-        let left = runCycles;
-
-        while (left > 0) {
-          const cyclesNeededFp = cps - samplePhase;
-          let batchFp = POKEY_FP_ONE * left;
-
-          if (batchFp < cyclesNeededFp) {
-            st.sampleAccum += level * batchFp;
-            samplePhase += batchFp;
-            left = 0;
-          } else {
-            st.sampleAccum += level * cyclesNeededFp;
-            tmp[tmpCount++] = pokeyAudioFinalizeSample(st, st.sampleAccum / cps);
-            if (tmpCount === tmp.length) {
-              pokeyAudioRingWrite(st, tmp, tmpCount);
-              tmpCount = 0;
-            }
-
-            batchFp -= cyclesNeededFp;
-            while (batchFp >= cps) {
-              tmp[tmpCount++] = pokeyAudioFinalizeSample(st, level);
-              if (tmpCount === tmp.length) {
-                pokeyAudioRingWrite(st, tmp, tmpCount);
-                tmpCount = 0;
-              }
-              batchFp -= cps;
-            }
-
-            st.sampleAccum = level * batchFp;
-            samplePhase = batchFp;
-            left = 0;
-          }
-        }
-
-        if (runCycles === nextEvent) {
-          if (runCycles > 1) pokeyAudioFastForwardNoPulse(st, runCycles - 1);
-          pokeyAudioStepCpuCycle(st);
-        } else {
-          pokeyAudioFastForwardNoPulse(st, runCycles);
-        }
-
-        cur += runCycles;
-      }
-
-      if (tmpCount) pokeyAudioRingWrite(st, tmp, tmpCount);
-
-      st.samplePhaseFp = samplePhase;
-      st.lastCycle = target;
     }
 
     function pokeyAudioConsume(st, out) {
       if (!st || !out) return;
+      flushSamples(st);
       const got = pokeyAudioRingRead(st, out, out.length | 0);
       if (got > 0) st.lastSample = out[got - 1] || 0.0;
-      const hold = st.lastSample || 0.0;
-      for (let i = got; i < out.length; i++) {
-        out[i] = hold;
-      }
-      st.lastSample = hold || 0.0;
-    }
-
-    // Brings the 9- and 17-bit counters behind RANDOM up to date; they shift
-    // every machine cycle (AHRM 5.5).
-    function pokeySyncLfsr17(ctx) {
-      const io = ctx.ioData;
-      const now = ctx.cycleCounter;
-
-      // Keep RANDOM consistent with the audio poly state when audio is enabled.
-      if (io.pokeyAudio) {
-        pokeyAudioSync(ctx, io.pokeyAudio, now);
-        io.pokeyLfsr17 = io.pokeyAudio.lfsr17 & 0x1ffff;
-        io.pokeyLfsr9 = io.pokeyAudio.lfsr9 & 0x1ff;
-        io.pokeyLfsr17LastCycle = now;
-        return;
-      }
-
-      const skctl = ctx.sram[IO_SKCTL_SKSTAT] & 0xff;
-      if ((skctl & 0x03) === 0) {
-        // SKCTL bits0..1 == 0 holds RNG/audio in reset.
-        io.pokeyLfsr17 = 0x1ffff;
-        io.pokeyLfsr9 = 0x1ff;
-        io.pokeyLfsr17LastCycle = now;
-        return;
-      }
-
-      const last = Math.min(io.pokeyLfsr17LastCycle, now);
-      const delta = now - last;
-      io.pokeyLfsr17 = pokeyPolyAdvance(io.pokeyLfsr17, delta, 131071, pokeyPoly17Step);
-      io.pokeyLfsr9 = pokeyPolyAdvance(io.pokeyLfsr9, delta, 511, pokeyPoly9Step);
-      io.pokeyLfsr17LastCycle = now;
+      out.fill(st.lastSample, got);
     }
 
     // --- POKEY pot scan (POT0..POT7 / ALLPOT) ---
@@ -985,18 +769,23 @@
       ctx.ram[IO_AUDCTL_ALLPOT] = 0x00;
     }
 
-    function pokeyPotPrepareSkctlWrite(ctx) {
+    // The slow scan counts on the 15 kHz clock, 81 + 114n cycles after
+    // initialization mode ended; the fast scan counts every cycle (AHRM 5.9).
+    // Set the cycle to count from when a scan starts or SKCTL changes.
+    function potAlignScan(ctx) {
       const io = ctx.ioData;
-      if (!io || !io.pokeyPotScanActive) return;
-      pokeyPotUpdate(ctx);
-      if (io.pokeyPotScanActive) io.pokeyPotScanLastCycle = ctx.cycleCounter;
+      const now = currentCycle(ctx);
+      const slow = io.pokey.clockStart !== CYCLE_NEVER && !pokeyPotFastScanEnabled(ctx);
+      io.pokeyPotScanLastCycle = slow
+        ? nextClockPulse(io.pokey, CYCLES_PER_LINE, now - 2) + 3 - CYCLES_PER_LINE
+        : now;
     }
 
     function pokeyPotStartScan(ctx) {
       const io = ctx.ioData;
       if (!io) return;
       io.pokeyPotScanActive = true;
-      io.pokeyPotScanLastCycle = ctx.cycleCounter;
+      potAlignScan(ctx);
       io.pokeyPotScanTerminalCycle = CYCLE_NEVER;
       io.pokeyPotCounter = 0;
       io.pokeyPotLatched.fill(0);
@@ -1009,8 +798,7 @@
       const io = ctx.ioData;
       if (!io || !io.pokeyPotScanActive) return;
 
-      const now = ctx.cycleCounter;
-      if (now < io.pokeyPotScanLastCycle) io.pokeyPotScanLastCycle = now;
+      const now = currentCycle(ctx);
 
       if (io.pokeyPotScanTerminalCycle === CYCLE_NEVER) {
         const stepCycles = pokeyPotStepCycles(ctx);
@@ -1042,89 +830,6 @@
       }
     }
 
-    // Timer periods follow AHRM 5.3: AUDF = N is a divisor of N + 1, so $00 is
-    // the shortest period. A 1.79 MHz timer takes N + 4 cycles (N + 7 linked);
-    // a 15/64 kHz timer takes N + 1 clock ticks, with N = AUDF(low) +
-    // 256 * AUDF(high) for a linked pair. Matches Pokey_TimerPeriodCpuCycles().
-    function pokeyTimerPeriodCpuCycles(ctx, timer) {
-      const sram = ctx.sram;
-      const audctl = sram[IO_AUDCTL_ALLPOT] & 0xff;
-      let linked, fast, n;
-
-      if (timer === 1) {
-        // In 16-bit mode (ch1+ch2), timer1 has no independent divider output.
-        if (audctl & 0x10) return 0;
-        linked = false;
-        fast = (audctl & 0x40) !== 0;
-        n = sram[IO_AUDF1_POT0] & 0xff;
-      } else if (timer === 2) {
-        linked = (audctl & 0x10) !== 0;
-        fast = linked && (audctl & 0x40) !== 0;
-        n = sram[IO_AUDF2_POT2] & 0xff;
-        if (linked) n = (n << 8) | (sram[IO_AUDF1_POT0] & 0xff);
-      } else if (timer === 4) {
-        linked = (audctl & 0x08) !== 0;
-        fast = linked && (audctl & 0x20) !== 0;
-        n = sram[IO_AUDF4_POT6] & 0xff;
-        if (linked) n = (n << 8) | (sram[IO_AUDF3_POT4] & 0xff);
-      } else {
-        return 0;
-      }
-
-      if (fast) return n + (linked ? 7 : 4);
-
-      // Initialization mode stops the 15/64 kHz clocks (AHRM 5.2).
-      if ((sram[IO_SKCTL_SKSTAT] & 0x03) === 0) return 0;
-
-      return (n + 1) * (audctl & 0x01 ? CYCLES_PER_LINE : 28);
-    }
-
-    function pokeyRestartTimers(ctx) {
-      const io = ctx.ioData;
-      const now = ctx.cycleCounter;
-
-      const p1 = pokeyTimerPeriodCpuCycles(ctx, 1);
-      io.timer1Cycle = p1 ? now + p1 : CYCLE_NEVER;
-
-      const p2 = pokeyTimerPeriodCpuCycles(ctx, 2);
-      io.timer2Cycle = p2 ? now + p2 : CYCLE_NEVER;
-
-      const p4 = pokeyTimerPeriodCpuCycles(ctx, 4);
-      io.timer4Cycle = p4 ? now + p4 : CYCLE_NEVER;
-
-      cycleTimedEventUpdate(ctx);
-    }
-
-    // POKEY counters always run (AHRM 5.3), but a timer whose period was 0
-    // at the last STIMER (AUDF=0, a linked low channel or initialization
-    // mode) is parked at CYCLE_NEVER. Start such timers once AUDF, AUDCTL or
-    // SKCTL gives them a period, without touching running timers' phase.
-    function pokeyArmInactiveTimers(ctx) {
-      const io = ctx.ioData;
-      const now = ctx.cycleCounter;
-      let changed = false;
-
-      const p1 = pokeyTimerPeriodCpuCycles(ctx, 1);
-      if (io.timer1Cycle === CYCLE_NEVER && p1) {
-        io.timer1Cycle = now + p1;
-        changed = true;
-      }
-
-      const p2 = pokeyTimerPeriodCpuCycles(ctx, 2);
-      if (io.timer2Cycle === CYCLE_NEVER && p2) {
-        io.timer2Cycle = now + p2;
-        changed = true;
-      }
-
-      const p4 = pokeyTimerPeriodCpuCycles(ctx, 4);
-      if (io.timer4Cycle === CYCLE_NEVER && p4) {
-        io.timer4Cycle = now + p4;
-        changed = true;
-      }
-
-      if (changed) cycleTimedEventUpdate(ctx);
-    }
-
     return {
       createState: pokeyAudioCreateState,
       setTargetBufferSamples: pokeyAudioSetTargetBufferSamples,
@@ -1133,20 +838,25 @@
       drain: pokeyAudioDrain,
       clear: pokeyAudioClear,
       resetState: pokeyAudioResetState,
-      onRegisterWrite: pokeyAudioOnRegisterWrite,
-      sync: pokeyAudioSync,
+      sync: pokeySync,
       consume: pokeyAudioConsume,
-      syncLfsr17: pokeySyncLfsr17,
-      potPrepareSkctlWrite: pokeyPotPrepareSkctlWrite,
+      restartTimers: restartAllTimers,
+      updateTimerEvent: updateTimerEvent,
+      readRandom: readRandom,
+      audctlWrite: audctlWrite,
+      stimerWrite: stimerWrite,
+      skctlWrite: skctlWrite,
       potStartScan: pokeyPotStartScan,
       potUpdate: pokeyPotUpdate,
-      timerPeriodCpuCycles: pokeyTimerPeriodCpuCycles,
-      restartTimers: pokeyRestartTimers,
-      armInactiveTimers: pokeyArmInactiveTimers,
+      keyDown: keyDown,
+      keyUp: keyUp,
+      shiftKey: shiftKey,
+      breakKey: breakKey,
+      releaseAllKeys: releaseAllKeys,
       seroutWrite: pokeySioApi.seroutWrite,
       serinRead: pokeySioApi.serinRead,
       serialInputSync: pokeySioApi.serialInputSync,
-      serialReset: pokeySioApi.serialReset,
+      sioCommandLine: pokeySioApi.commandLine,
     };
   }
 

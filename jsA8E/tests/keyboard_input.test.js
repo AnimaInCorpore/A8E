@@ -1,91 +1,57 @@
-/* global __dirname, console, require */
+/* global console, require */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const { loadMachine, resetMachine } = require("./core_machine.js");
 
 const SDLK_UP = 273;
 const SDLK_DOWN = 274;
 const SDLK_RIGHT = 275;
 const SDLK_LEFT = 276;
 const SDLK_A = 97;
+const SDLK_B = 98;
+const SDLK_LSHIFT = 304;
+const SDLK_BREAK = 289;
 const SDLK_F5 = 286;
 
-// Loads the keyboard/joystick glue with a minimal machine and CPU stub.
+const core = loadMachine();
+
+// The keyboard/joystick glue on a machine with the keyboard scan and the
+// keyboard IRQ enabled.
 function loadInput() {
-  const context = {
-    console: console,
-    Math: Math,
-    Object: Object,
-    Array: Array,
-    Number: Number,
-    String: String,
-    Boolean: Boolean,
-    JSON: JSON,
-    Infinity: Infinity,
-    Set: Set,
-    Uint8Array: Uint8Array,
-    Uint16Array: Uint16Array,
-    Uint32Array: Uint32Array,
-    Int16Array: Int16Array,
-    Int32Array: Int32Array,
-    Float32Array: Float32Array,
-  };
-  context.window = context;
-  context.globalThis = context;
-  vm.createContext(context);
-  for (const file of ["hw.js", "keys.js", "input.js"]) {
-    const source = fs.readFileSync(
-      path.join(__dirname, "..", "js", "core", file),
-      "utf8",
-    );
-    vm.runInContext(source, context, { filename: file });
-  }
+  resetMachine(core);
+  const { context, ctx, hw } = core;
+  const keys = context.A8EKeys.createApi();
+  core.state.initHardwareDefaults(ctx);
+  ctx.ram[hw.IO_PORTA] = 0xff;
+  ctx.sram[hw.IO_IRQEN_IRQST] = hw.IRQ_OTHER_KEY_PRESSED | hw.IRQ_BREAK_KEY_PRESSED;
+  core.pokey.skctlWrite(ctx, 0x03);
 
-  const hw = context.window.A8EHw.createApi();
-  const keys = context.window.A8EKeys.createApi();
-  const cpu = {
-    irqCount: 0,
-    irq: function () {
-      cpu.irqCount++;
-    },
-    reset: function () {},
-  };
-  const machine = {
-    ctx: {
-      ram: new Uint8Array(0x10000),
-      sram: new Uint8Array(0x10000),
-      ioData: { keyPressCounter: 0 },
-    },
-  };
-  machine.ctx.ram[hw.IO_PORTA] = 0xff;
-  machine.ctx.ram[hw.IO_SKCTL_SKSTAT] = 0xff;
-  machine.ctx.ram[hw.IO_IRQEN_IRQST] = 0xff;
-
-  const system = { hw: hw, ram: machine.ctx.ram, warmResets: 0, raisedIrqs: [] };
-  system.input = context.window.A8EInput.createApi(
+  const system = { hw: hw, ctx: ctx, ram: ctx.ram, warmResets: 0 };
+  system.input = context.A8EInput.createApi(
     Object.assign({}, hw, {
-      CPU: cpu,
+      CPU: core.CPU,
       KEY_CODE_TABLE: keys.KEY_CODE_TABLE,
       browserKeyToSdlSym: keys.browserKeyToSdlSym,
     }),
   ).createRuntime({
-    machine: machine,
+    machine: core,
     isReady: function () {
       return true;
     },
     warmReset: function () {
       system.warmResets++;
     },
-    raisePokeyIrq: function (mask) {
-      system.raisedIrqs.push(mask);
-    },
+    pokey: core.pokey,
   });
-  machine.ctx.ioData.trigPhysical = new Uint8Array([1, 1, 1, 0]);
-  machine.ctx.ioData.trigLatched = new Uint8Array([1, 1, 1, 0]);
-  machine.ctx.ram[hw.IO_GRAFP3_TRIG0] = 1;
   return system;
+}
+
+// Reads and acknowledges an IRQ latched in IRQST.
+function takeIrq(system, mask) {
+  const irqst = system.hw.IO_IRQEN_IRQST;
+  const pending = (system.ram[irqst] & mask) === 0;
+  system.ram[irqst] |= mask;
+  return pending;
 }
 
 function keyDown(system, sym, shiftKey) {
@@ -111,10 +77,9 @@ function testShiftArrowSendsCursorKeysAndReleases() {
     [SDLK_RIGHT, 0x87],
   ];
   for (const [sym, code] of cases) {
-    system.raisedIrqs.length = 0;
     keyDown(system, sym, true);
     assert.equal(system.ram[hw.IO_STIMER_KBCODE], code, "Shift+arrow " + sym + " key code");
-    assert.deepEqual(system.raisedIrqs, [hw.IRQ_OTHER_KEY_PRESSED], "a key press should raise the keyboard IRQ");
+    assert.ok(takeIrq(system, hw.IRQ_OTHER_KEY_PRESSED), "a key press should raise the keyboard IRQ");
     assert.equal(keyHeld(system), true, "Shift+arrow " + sym + " should hold SKSTAT bit 2 low");
     assert.equal(system.ram[hw.IO_PORTA], 0xff, "Shift+arrow " + sym + " must not move the joystick");
 
@@ -139,6 +104,47 @@ function testShiftArrowSendsCursorKeysAndReleases() {
   assert.equal(keyHeld(system), false, "releasing the last key should set SKSTAT bit 2");
 }
 
+// AHRM 5.8, with the debounce enabled as the OS sets it: a second key only
+// registers once the first one is up.
+function testSecondKeyWaitsForTheFirst() {
+  const system = loadInput();
+  const hw = system.hw;
+  const key = hw.IRQ_OTHER_KEY_PRESSED;
+  keyDown(system, SDLK_A, false);
+  assert.equal(system.ram[hw.IO_STIMER_KBCODE], 0x3f, "A");
+  assert.ok(takeIrq(system, key));
+  keyDown(system, SDLK_B, false);
+  assert.ok(!takeIrq(system, key), "B while A is held");
+  assert.equal(system.ram[hw.IO_STIMER_KBCODE], 0x3f, "KBCODE still shows A");
+  keyUp(system, SDLK_A, false);
+  assert.ok(takeIrq(system, key), "B registers when A is released");
+  assert.equal(system.ram[hw.IO_STIMER_KBCODE], 0x15, "B");
+
+  // SKSTAT bit 6 reports a key that came before the last IRQ was handled.
+  keyUp(system, SDLK_B, false);
+  keyDown(system, SDLK_A, false);
+  assert.ok(system.ram[hw.IO_SKCTL_SKSTAT] & 0x40, "no overrun yet");
+  keyUp(system, SDLK_A, false);
+  keyDown(system, SDLK_B, false);
+  assert.equal(system.ram[hw.IO_SKCTL_SKSTAT] & 0x40, 0, "keyboard overrun");
+}
+
+// SKCTL bit 1 enables the keyboard scan (AHRM 5.8).
+function testDisabledScanSeesNoKeys() {
+  const system = loadInput();
+  const hw = system.hw;
+  const irqs = hw.IRQ_OTHER_KEY_PRESSED | hw.IRQ_BREAK_KEY_PRESSED;
+  core.pokey.skctlWrite(system.ctx, 0x01);
+  keyDown(system, SDLK_A, false);
+  keyDown(system, SDLK_BREAK, false);
+  keyDown(system, SDLK_LSHIFT, true);
+  assert.equal(system.ram[hw.IO_IRQEN_IRQST] & irqs, irqs, "no IRQs");
+  assert.equal(system.ram[hw.IO_SKCTL_SKSTAT] & 0x0c, 0x0c, "no key and no Shift");
+  core.pokey.skctlWrite(system.ctx, 0x03);
+  assert.equal(system.ram[hw.IO_SKCTL_SKSTAT] & 0x0c, 0x00, "the scan finds both");
+  assert.ok(takeIrq(system, hw.IRQ_OTHER_KEY_PRESSED), "and reports the key");
+}
+
 function testResetKeyUsesWarmReset() {
   const system = loadInput();
   keyDown(system, SDLK_UP, false);
@@ -156,6 +162,8 @@ function testReleaseAllKeepsCartridgeSense() {
 }
 
 testShiftArrowSendsCursorKeysAndReleases();
+testSecondKeyWaitsForTheFirst();
+testDisabledScanSeesNoKeys();
 testResetKeyUsesWarmReset();
 testReleaseAllKeepsCartridgeSense();
 

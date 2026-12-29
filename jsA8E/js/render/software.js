@@ -27,22 +27,12 @@
     const VIEW_X = cfg.VIEW_X;
     const VIEW_Y = cfg.VIEW_Y;
     const VIDEO_STANDARD = cfg.VIDEO_STANDARD;
-    const PLAYFIELD_SCRATCH_WIDTH = PIXELS_PER_LINE + 184;
 
     function makeVideo() {
       const palette = Palette.createAtariPaletteRgb(VIDEO_STANDARD);
       return {
         pixels: new Uint8Array(PIXELS_PER_LINE * LINES_PER_SCREEN_PAL),
-        priority: new Uint16Array(PIXELS_PER_LINE * LINES_PER_SCREEN_PAL),
         presentPixels: new Uint8Array(PIXELS_PER_LINE * LINES_PER_SCREEN_PAL),
-        presentPriority: new Uint16Array(PIXELS_PER_LINE * LINES_PER_SCREEN_PAL),
-        playfieldScratchPixels: new Uint8Array(
-          PLAYFIELD_SCRATCH_WIDTH * LINES_PER_SCREEN_PAL,
-        ),
-        playfieldScratchPriority: new Uint16Array(
-          PLAYFIELD_SCRATCH_WIDTH * LINES_PER_SCREEN_PAL,
-        ),
-        playfieldScratchWidth: PLAYFIELD_SCRATCH_WIDTH,
         paletteRgb: palette,
         paletteRgba32: buildPaletteRgba32(palette),
       };
@@ -68,26 +58,9 @@
       }
     }
 
-    function fillLine(video, y, x, w, color, priority) {
-      const base = y * PIXELS_PER_LINE + x;
-      const pixels = video.pixels;
-      const c = color & 0xff;
-      if (priority === null || priority === undefined) {
-        for (let i = 0; i < w; i++) pixels[base + i] = c;
-        return;
-      }
-      const pr = video.priority;
-      const p = priority & 0xffff;
-      for (let j = 0; j < w; j++) {
-        pixels[base + j] = c;
-        pr[base + j] = p;
-      }
-    }
-
     return {
       makeVideo: makeVideo,
       blitViewportToImageData: blitViewportToImageData,
-      fillLine: fillLine,
     };
   }
 

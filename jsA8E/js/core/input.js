@@ -10,11 +10,6 @@
     const IO_COLPM1_TRIG3 = cfg.IO_COLPM1_TRIG3;
     const IO_GRACTL = cfg.IO_GRACTL;
     const IO_CONSOL = cfg.IO_CONSOL;
-    const IO_IRQEN_IRQST = cfg.IO_IRQEN_IRQST;
-    const IO_SKCTL_SKSTAT = cfg.IO_SKCTL_SKSTAT;
-    const IO_STIMER_KBCODE = cfg.IO_STIMER_KBCODE;
-    const IRQ_OTHER_KEY_PRESSED = cfg.IRQ_OTHER_KEY_PRESSED;
-    const IRQ_BREAK_KEY_PRESSED = cfg.IRQ_BREAK_KEY_PRESSED;
     const KEY_CODE_TABLE = cfg.KEY_CODE_TABLE;
     const browserKeyToSdlSym = cfg.browserKeyToSdlSym;
     const SDLK_UP = 273;
@@ -31,7 +26,7 @@
       const machine = opts.machine;
       const isReady = opts.isReady;
       const warmReset = opts.warmReset;
-      const raisePokeyIrq = opts.raisePokeyIrq;
+      const pokey = opts.pokey;
       let pressedKeys = {};
       let joystickArrowMask = 0;
 
@@ -136,25 +131,6 @@
         ctx.ram[reg] = physical;
       }
 
-      function queueKeyCode(kc) {
-        // Keyboard overrun: key pressed while keyboard IRQ is still pending.
-        if ((machine.ctx.ram[IO_IRQEN_IRQST] & IRQ_OTHER_KEY_PRESSED) === 0) {
-          machine.ctx.ram[IO_SKCTL_SKSTAT] &= ~0x40;
-        }
-        machine.ctx.ram[IO_STIMER_KBCODE] = kc & 0xff;
-        raisePokeyIrq(IRQ_OTHER_KEY_PRESSED);
-        machine.ctx.ioData.keyPressCounter++;
-        machine.ctx.ram[IO_SKCTL_SKSTAT] &= ~0x04;
-      }
-
-      // SKSTAT bit 2 stays low while any key is held (AHRM 5.8).
-      function releaseKeyCode() {
-        if (machine.ctx.ioData.keyPressCounter > 0)
-          {machine.ctx.ioData.keyPressCounter--;}
-        if (machine.ctx.ioData.keyPressCounter === 0)
-          {machine.ctx.ram[IO_SKCTL_SKSTAT] |= 0x04;}
-      }
-
       function joystickMaskForArrowSym(sym) {
         if (sym === SDLK_UP) return JOYSTICK_UP_MASK;
         if (sym === SDLK_DOWN) return JOYSTICK_DOWN_MASK;
@@ -218,7 +194,7 @@
         if (arrowMask) {
           if (shiftKeyDown) {
             const cursorKeyCode = cursorKeyCodeForArrowSym(sym);
-            if (cursorKeyCode !== null) queueKeyCode(cursorKeyCode);
+            if (cursorKeyCode !== null) pokey.keyDown(machine.ctx, cursorKeyCode);
             return true;
           }
           if (engageJoystickArrow(arrowMask)) {
@@ -259,12 +235,12 @@
           return true;
         }
         if (sym === 289) {
-          raisePokeyIrq(IRQ_BREAK_KEY_PRESSED);
+          pokey.breakKey(machine.ctx);
           return true;
         }
 
         if (sym === 303 || sym === 304) {
-          machine.ctx.ram[IO_SKCTL_SKSTAT] &= ~0x08;
+          pokey.shiftKey(machine.ctx, true);
           return true;
         }
 
@@ -277,7 +253,7 @@
         if (ctrlKeyDown) kc |= 0x80;
         if (shiftKeyDown) kc |= 0x40;
 
-        queueKeyCode(kc);
+        pokey.keyDown(machine.ctx, kc);
         return true;
       }
 
@@ -303,7 +279,7 @@
             machine.ctx.ram[IO_PORTA] |= arrowMask;
           } else {
             // Shift+arrow was sent as an Atari cursor key.
-            releaseKeyCode();
+            pokey.keyUp(machine.ctx, cursorKeyCodeForArrowSym(sym));
           }
           return true;
         }
@@ -332,29 +308,29 @@
           return true;
         }
         if (sym === 303 || sym === 304) {
-          if (!isSymCurrentlyDown(303) && !isSymCurrentlyDown(304))
-            {machine.ctx.ram[IO_SKCTL_SKSTAT] |= 0x08;}
+          if (!isSymCurrentlyDown(303) && !isSymCurrentlyDown(304)) {
+            pokey.shiftKey(machine.ctx, false);
+          }
           return true;
         }
 
         const kc = KEY_CODE_TABLE[sym] !== undefined ? KEY_CODE_TABLE[sym] : 255;
         if (kc === 255) return false;
 
-        releaseKeyCode();
+        pokey.keyUp(machine.ctx, kc);
         return true;
       }
 
       function releaseAll() {
         pressedKeys = {};
         joystickArrowMask = 0;
-        machine.ctx.ioData.keyPressCounter = 0;
+        pokey.releaseAllKeys(machine.ctx);
         machine.ctx.ram[IO_PORTA] |= 0x0f;
         // TRIG3 is the cartridge sense line, not a joystick trigger.
         setTriggerPressed(0, false);
         setTriggerPressed(1, false);
         setTriggerPressed(2, false);
         machine.ctx.ram[IO_CONSOL] |= 0x07;
-        machine.ctx.ram[IO_SKCTL_SKSTAT] |= 0x0c;
       }
 
       function getConsoleKeyState() {

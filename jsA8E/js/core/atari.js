@@ -19,12 +19,7 @@
   const CYCLE_NEVER = hwApi.CYCLE_NEVER;
   const FIRST_VISIBLE_LINE = hwApi.FIRST_VISIBLE_LINE;
   const LAST_VISIBLE_LINE = hwApi.LAST_VISIBLE_LINE;
-  const SERIAL_OUTPUT_DATA_NEEDED_CYCLES = hwApi.SERIAL_OUTPUT_DATA_NEEDED_CYCLES;
-  const SERIAL_INPUT_FIRST_DATA_READY_CYCLES =
-    hwApi.SERIAL_INPUT_FIRST_DATA_READY_CYCLES;
-  const SERIAL_INPUT_DATA_READY_CYCLES = hwApi.SERIAL_INPUT_DATA_READY_CYCLES;
   const SIO_TURBO_EMU_MULTIPLIER = hwApi.SIO_TURBO_EMU_MULTIPLIER;
-  const POKEY_AUDIO_MAX_CATCHUP_CYCLES = hwApi.POKEY_AUDIO_MAX_CATCHUP_CYCLES;
   const NMI_DLI = hwApi.NMI_DLI;
   const NMI_VBI = hwApi.NMI_VBI;
   const NMI_RESET = hwApi.NMI_RESET;
@@ -79,15 +74,9 @@
   const IO_SEROUT_SERIN = hwApi.IO_SEROUT_SERIN;
   const IO_IRQEN_IRQST = hwApi.IO_IRQEN_IRQST;
   const IO_SKCTL_SKSTAT = hwApi.IO_SKCTL_SKSTAT;
-  const IRQ_TIMER_1 = hwApi.IRQ_TIMER_1;
-  const IRQ_TIMER_2 = hwApi.IRQ_TIMER_2;
-  const IRQ_TIMER_4 = hwApi.IRQ_TIMER_4;
   const IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE =
     hwApi.IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE;
   const IRQ_SERIAL_OUTPUT_DATA_NEEDED = hwApi.IRQ_SERIAL_OUTPUT_DATA_NEEDED;
-  const IRQ_SERIAL_INPUT_DATA_READY = hwApi.IRQ_SERIAL_INPUT_DATA_READY;
-  const IRQ_OTHER_KEY_PRESSED = hwApi.IRQ_OTHER_KEY_PRESSED;
-  const IRQ_BREAK_KEY_PRESSED = hwApi.IRQ_BREAK_KEY_PRESSED;
   const IO_DMACTL = hwApi.IO_DMACTL;
   const IO_CHACTL = hwApi.IO_CHACTL;
   const IO_DLISTL = hwApi.IO_DLISTL;
@@ -106,27 +95,6 @@
   const VIEW_H = hwApi.VIEW_H;
   const VIEW_X = hwApi.VIEW_X;
   const VIEW_Y = hwApi.VIEW_Y;
-  const PRIO_BKG = hwApi.PRIO_BKG;
-  const PRIO_PF0 = hwApi.PRIO_PF0;
-  const PRIO_PF1 = hwApi.PRIO_PF1;
-  const PRIO_PF2 = hwApi.PRIO_PF2;
-  const PRIO_PF3 = hwApi.PRIO_PF3;
-  const PRIO_PM0 = hwApi.PRIO_PM0;
-  const PRIO_PM1 = hwApi.PRIO_PM1;
-  const PRIO_PM2 = hwApi.PRIO_PM2;
-  const PRIO_PM3 = hwApi.PRIO_PM3;
-  const PRIO_M10_PM0 = hwApi.PRIO_M10_PM0;
-  const PRIO_M10_PM1 = hwApi.PRIO_M10_PM1;
-  const PRIO_M10_PM2 = hwApi.PRIO_M10_PM2;
-  const PRIO_M10_PM3 = hwApi.PRIO_M10_PM3;
-  const PRIORITY_TABLE_BKG_PF012 = hwApi.PRIORITY_TABLE_BKG_PF012;
-  const PRIORITY_TABLE_BKG_PF013 = hwApi.PRIORITY_TABLE_BKG_PF013;
-  const PRIORITY_TABLE_PF0123 = hwApi.PRIORITY_TABLE_PF0123;
-  const SCRATCH_GTIA_COLOR_TABLE = hwApi.SCRATCH_GTIA_COLOR_TABLE;
-  const SCRATCH_COLOR_TABLE_A = hwApi.SCRATCH_COLOR_TABLE_A;
-  const SCRATCH_COLOR_TABLE_B = hwApi.SCRATCH_COLOR_TABLE_B;
-  const SCRATCH_BACKGROUND_TABLE = hwApi.SCRATCH_BACKGROUND_TABLE;
-  const ANTIC_MODE_INFO = hwApi.ANTIC_MODE_INFO;
   const IO_INIT_VALUES = hwApi.IO_INIT_VALUES;
   const AtariSupport = window.A8EAtariSupport;
   if (!AtariSupport) throw new Error("A8EAtariSupport is not loaded");
@@ -138,45 +106,9 @@
   const normalizeArtifactRange = AtariSupport.normalizeArtifactRange;
   const alignSnapshotToFrameBoundary = AtariSupport.alignSnapshotToFrameBoundary;
   const restoreVideoState = AtariSupport.restoreVideoState;
-  const PLAYFIELD_SCRATCH_VIEW_X = 64;
   // PORTB as the XL OS leaves it after booting with BASIC; the XEX preflight
   // checks segments against this mapping (OPTION held sets bit 1).
   const DEFAULT_PORTB = 0xfd;
-
-  function fillGtiaColorTable(sram, out) {
-    out[0] = sram[IO_COLPM0_TRIG2] & 0xff;
-    out[1] = sram[IO_COLPM1_TRIG3] & 0xff;
-    out[2] = sram[IO_COLPM2_PAL] & 0xff;
-    out[3] = sram[IO_COLPM3] & 0xff;
-    out[4] = sram[IO_COLPF0] & 0xff;
-    out[5] = sram[IO_COLPF1] & 0xff;
-    out[6] = sram[IO_COLPF2] & 0xff;
-    out[7] = sram[IO_COLPF3] & 0xff;
-    out[8] = sram[IO_COLBK] & 0xff;
-    out[9] = sram[IO_COLBK] & 0xff;
-    out[10] = sram[IO_COLBK] & 0xff;
-    out[11] = sram[IO_COLBK] & 0xff;
-    out[12] = sram[IO_COLPF0] & 0xff;
-    out[13] = sram[IO_COLPF1] & 0xff;
-    out[14] = sram[IO_COLPF2] & 0xff;
-    out[15] = sram[IO_COLPF3] & 0xff;
-  }
-
-  function fillBkgPf012ColorTable(sram, out) {
-    out[0] = sram[IO_COLBK] & 0xff;
-    out[1] = sram[IO_COLPF0] & 0xff;
-    out[2] = sram[IO_COLPF1] & 0xff;
-    out[3] = sram[IO_COLPF2] & 0xff;
-  }
-
-  function decodeTextModeCharacter(ch, chactl) {
-    ch &= 0xff;
-    if (!(ch & 0x80)) return ch;
-    ch &= 0x7f;
-    return ch |
-      (chactl & 0x02 ? 0x100 : 0) |
-      (chactl & 0x01 ? 0x200 : 0);
-  }
 
   const softwareApi =
     window.A8ESoftware && window.A8ESoftware.createApi
@@ -194,7 +126,6 @@
   if (!softwareApi) throw new Error("A8ESoftware is not loaded");
   const makeVideo = softwareApi.makeVideo;
   const blitViewportToImageData = softwareApi.blitViewportToImageData;
-  const fillLine = softwareApi.fillLine;
 
   const keysApi =
     window.A8EKeys && window.A8EKeys.createApi
@@ -215,11 +146,6 @@
           IO_COLPM1_TRIG3: IO_COLPM1_TRIG3,
           IO_GRACTL: IO_GRACTL,
           IO_CONSOL: IO_CONSOL,
-          IO_IRQEN_IRQST: IO_IRQEN_IRQST,
-          IO_SKCTL_SKSTAT: IO_SKCTL_SKSTAT,
-          IO_STIMER_KBCODE: IO_STIMER_KBCODE,
-          IRQ_OTHER_KEY_PRESSED: IRQ_OTHER_KEY_PRESSED,
-          IRQ_BREAK_KEY_PRESSED: IRQ_BREAK_KEY_PRESSED,
           KEY_CODE_TABLE: KEY_CODE_TABLE,
           browserKeyToSdlSym: browserKeyToSdlSym,
         })
@@ -237,6 +163,7 @@
       : null;
   if (!stateApi) throw new Error("A8EState is not loaded");
   const makeIoData = stateApi.makeIoData;
+  const currentCycle = stateApi.currentCycle;
   const cycleTimedEventUpdate = stateApi.cycleTimedEventUpdate;
   const initHardwareDefaults = stateApi.initHardwareDefaults;
   const installIoHandlers = stateApi.installIoHandlers;
@@ -258,52 +185,25 @@
   if (!memoryApi) throw new Error("A8EMemory is not loaded");
   const audioRuntimeApi =
     window.A8EAudioRuntime && window.A8EAudioRuntime.createApi
-      ? window.A8EAudioRuntime.createApi({
-          CYCLE_NEVER: CYCLE_NEVER,
-          IO_AUDF1_POT0: IO_AUDF1_POT0,
-          IO_AUDC1_POT1: IO_AUDC1_POT1,
-          IO_AUDF2_POT2: IO_AUDF2_POT2,
-          IO_AUDC2_POT3: IO_AUDC2_POT3,
-          IO_AUDF3_POT4: IO_AUDF3_POT4,
-          IO_AUDC3_POT5: IO_AUDC3_POT5,
-          IO_AUDF4_POT6: IO_AUDF4_POT6,
-          IO_AUDC4_POT7: IO_AUDC4_POT7,
-          IO_SKCTL_SKSTAT: IO_SKCTL_SKSTAT,
-          IO_AUDCTL_ALLPOT: IO_AUDCTL_ALLPOT,
-        })
+      ? window.A8EAudioRuntime.createApi({ CYCLE_NEVER: CYCLE_NEVER })
       : null;
   if (!audioRuntimeApi) throw new Error("A8EAudioRuntime is not loaded");
 
   // --- POKEY audio (split into core/pokey.js) ---
   const pokeyAudioApi =
     window.A8EPokeyAudio && window.A8EPokeyAudio.createApi
-      ? window.A8EPokeyAudio.createApi({
-          ATARI_CPU_HZ: ATARI_CPU_HZ,
-          CYCLES_PER_LINE: CYCLES_PER_LINE,
-          POKEY_AUDIO_MAX_CATCHUP_CYCLES: POKEY_AUDIO_MAX_CATCHUP_CYCLES,
-          CYCLE_NEVER: CYCLE_NEVER,
-          SERIAL_OUTPUT_DATA_NEEDED_CYCLES: SERIAL_OUTPUT_DATA_NEEDED_CYCLES,
-          SERIAL_INPUT_FIRST_DATA_READY_CYCLES:
-            SERIAL_INPUT_FIRST_DATA_READY_CYCLES,
-          SERIAL_INPUT_DATA_READY_CYCLES: SERIAL_INPUT_DATA_READY_CYCLES,
-          IO_AUDF1_POT0: IO_AUDF1_POT0,
-          IO_AUDC1_POT1: IO_AUDC1_POT1,
-          IO_AUDF2_POT2: IO_AUDF2_POT2,
-          IO_AUDC2_POT3: IO_AUDC2_POT3,
-          IO_AUDF3_POT4: IO_AUDF3_POT4,
-          IO_AUDC3_POT5: IO_AUDC3_POT5,
-          IO_AUDF4_POT6: IO_AUDF4_POT6,
-          IO_AUDC4_POT7: IO_AUDC4_POT7,
-          IO_AUDCTL_ALLPOT: IO_AUDCTL_ALLPOT,
-          IO_STIMER_KBCODE: IO_STIMER_KBCODE,
-          IO_SKCTL_SKSTAT: IO_SKCTL_SKSTAT,
-          IO_SEROUT_SERIN: IO_SEROUT_SERIN,
-          IO_IRQEN_IRQST: IO_IRQEN_IRQST,
-          cycleTimedEventUpdate: cycleTimedEventUpdate,
-          raisePokeyIrq: function (ctx, mask) {
-            ioApi.raisePokeyIrq(ctx, mask);
-          },
-        })
+      ? window.A8EPokeyAudio.createApi(
+          Object.assign({}, hwApi, {
+            currentCycle: currentCycle,
+            cycleTimedEventUpdate: cycleTimedEventUpdate,
+            raisePokeyIrq: function (ctx, mask) {
+              ioApi.raisePokeyIrq(ctx, mask);
+            },
+            setSerialOutputIdle: function (ctx, idle) {
+              ioApi.setSerialOutputIdle(ctx, idle);
+            },
+          }),
+        )
       : null;
   if (!pokeyAudioApi) throw new Error("A8EPokeyAudio is not loaded");
 
@@ -314,20 +214,8 @@
   const pokeyAudioDrain = pokeyAudioApi.drain;
   const pokeyAudioClear = pokeyAudioApi.clear;
   const pokeyAudioResetState = pokeyAudioApi.resetState;
-  const pokeyAudioOnRegisterWrite = pokeyAudioApi.onRegisterWrite;
   const pokeyAudioSync = pokeyAudioApi.sync;
   const pokeyAudioConsume = pokeyAudioApi.consume;
-  const pokeySyncLfsr17 = pokeyAudioApi.syncLfsr17;
-  const pokeyPotPrepareSkctlWrite = pokeyAudioApi.potPrepareSkctlWrite;
-  const pokeyPotStartScan = pokeyAudioApi.potStartScan;
-  const pokeyPotUpdate = pokeyAudioApi.potUpdate;
-  const pokeyTimerPeriodCpuCycles = pokeyAudioApi.timerPeriodCpuCycles;
-  const pokeyRestartTimers = pokeyAudioApi.restartTimers;
-  const pokeyArmInactiveTimers = pokeyAudioApi.armInactiveTimers;
-  const pokeySeroutWrite = pokeyAudioApi.seroutWrite;
-  const pokeySerinRead = pokeyAudioApi.serinRead;
-  const pokeySerialInputSync = pokeyAudioApi.serialInputSync;
-  const pokeySerialReset = pokeyAudioApi.serialReset;
 
   const ioApi =
     window.A8EIo && window.A8EIo.createApi
@@ -402,18 +290,8 @@
           IO_VDELAY: IO_VDELAY,
           IO_VSCROL: IO_VSCROL,
           IO_WSYNC: IO_WSYNC,
-          pokeyAudioSync: pokeyAudioSync,
-          pokeyAudioOnRegisterWrite: pokeyAudioOnRegisterWrite,
-          pokeyPotPrepareSkctlWrite: pokeyPotPrepareSkctlWrite,
-          pokeyPotStartScan: pokeyPotStartScan,
-          pokeyRestartTimers: pokeyRestartTimers,
-          pokeyArmInactiveTimers: pokeyArmInactiveTimers,
-          pokeySyncLfsr17: pokeySyncLfsr17,
-          pokeySeroutWrite: pokeySeroutWrite,
-          pokeySerinRead: pokeySerinRead,
-          pokeySerialInputSync: pokeySerialInputSync,
-          pokeySerialReset: pokeySerialReset,
-          pokeyPotUpdate: pokeyPotUpdate,
+          pokey: pokeyAudioApi,
+          currentCycle: currentCycle,
           ioRegisterAddress: hwApi.ioRegisterAddress,
           IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE: IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE,
         })
@@ -423,72 +301,35 @@
   const gtiaApi =
     window.A8EGtia && window.A8EGtia.createApi
       ? window.A8EGtia.createApi({
-          anticRead: ioApi.anticRead,
+          isHiresMode: window.A8EPlayfield.isHiresMode,
           PIXELS_PER_LINE: PIXELS_PER_LINE,
+          FIRST_VISIBLE_LINE: FIRST_VISIBLE_LINE,
+          LAST_VISIBLE_LINE: LAST_VISIBLE_LINE,
+          IO_COLBK: IO_COLBK,
           IO_COLPF0: IO_COLPF0,
           IO_COLPF1: IO_COLPF1,
           IO_COLPF2: IO_COLPF2,
           IO_COLPF3: IO_COLPF3,
           IO_COLPM0_TRIG2: IO_COLPM0_TRIG2,
-          IO_COLPM1_TRIG3: IO_COLPM1_TRIG3,
-          IO_COLPM2_PAL: IO_COLPM2_PAL,
-          IO_COLPM3: IO_COLPM3,
-          IO_DMACTL: IO_DMACTL,
-          IO_GRACTL: IO_GRACTL,
           IO_GRAFM_TRIG1: IO_GRAFM_TRIG1,
           IO_GRAFP0_P1PL: IO_GRAFP0_P1PL,
-          IO_GRAFP1_P2PL: IO_GRAFP1_P2PL,
-          IO_GRAFP2_P3PL: IO_GRAFP2_P3PL,
-          IO_GRAFP3_TRIG0: IO_GRAFP3_TRIG0,
           IO_HPOSM0_P0PF: IO_HPOSM0_P0PF,
-          IO_HPOSM1_P1PF: IO_HPOSM1_P1PF,
-          IO_HPOSM2_P2PF: IO_HPOSM2_P2PF,
-          IO_HPOSM3_P3PF: IO_HPOSM3_P3PF,
           IO_HPOSP0_M0PF: IO_HPOSP0_M0PF,
-          IO_HPOSP1_M1PF: IO_HPOSP1_M1PF,
-          IO_HPOSP2_M2PF: IO_HPOSP2_M2PF,
-          IO_HPOSP3_M3PF: IO_HPOSP3_M3PF,
-          IO_PMBASE: IO_PMBASE,
           IO_PRIOR: IO_PRIOR,
           IO_SIZEM_P0PL: IO_SIZEM_P0PL,
           IO_SIZEP0_M0PL: IO_SIZEP0_M0PL,
-          IO_SIZEP1_M1PL: IO_SIZEP1_M1PL,
-          IO_SIZEP2_M2PL: IO_SIZEP2_M2PL,
-          IO_SIZEP3_M3PL: IO_SIZEP3_M3PL,
-          IO_VDELAY: IO_VDELAY,
-          PLAYFIELD_SCRATCH_VIEW_X: PLAYFIELD_SCRATCH_VIEW_X,
-          PRIO_PF0: PRIO_PF0,
-          PRIO_PF1: PRIO_PF1,
-          PRIO_PF2: PRIO_PF2,
-          PRIO_PF3: PRIO_PF3,
-          PRIO_M10_PM0: PRIO_M10_PM0,
-          PRIO_M10_PM1: PRIO_M10_PM1,
-          PRIO_M10_PM2: PRIO_M10_PM2,
-          PRIO_M10_PM3: PRIO_M10_PM3,
-          PRIO_PM0: PRIO_PM0,
-          PRIO_PM1: PRIO_PM1,
-          PRIO_PM2: PRIO_PM2,
-          PRIO_PM3: PRIO_PM3,
         })
       : null;
   if (!gtiaApi) throw new Error("A8EGtia is not loaded");
-  const drawPlayerMissilesClock = gtiaApi.drawPlayerMissilesClock;
 
   const anticApi =
     window.A8EAntic && window.A8EAntic.createApi
       ? window.A8EAntic.createApi({
           CPU: CPU,
-          // antic.js runs the timed POKEY events. The serial input event
-          // shifts the next SIO byte into SERIN, raises the IRQ and
-          // schedules the following byte (pokey_sio.js).
-          raisePokeyIrq: function (ctx, mask) {
-            if (mask === IRQ_SERIAL_INPUT_DATA_READY) pokeySerialInputSync(ctx);
-            else ioApi.raisePokeyIrq(ctx, mask);
-          },
+          raisePokeyIrq: ioApi.raisePokeyIrq,
           setSerialOutputIdle: ioApi.setSerialOutputIdle,
           anticRead: ioApi.anticRead,
           Util: Util,
-          PIXELS_PER_LINE: PIXELS_PER_LINE,
           CYCLES_PER_LINE: CYCLES_PER_LINE,
           LINES_PER_SCREEN: LINES_PER_SCREEN,
           CYCLE_NEVER: CYCLE_NEVER,
@@ -496,13 +337,9 @@
           LAST_VISIBLE_LINE: LAST_VISIBLE_LINE,
           NMI_DLI: NMI_DLI,
           NMI_VBI: NMI_VBI,
-          IRQ_TIMER_1: IRQ_TIMER_1,
-          IRQ_TIMER_2: IRQ_TIMER_2,
-          IRQ_TIMER_4: IRQ_TIMER_4,
           IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE:
             IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE,
           IRQ_SERIAL_OUTPUT_DATA_NEEDED: IRQ_SERIAL_OUTPUT_DATA_NEEDED,
-          IRQ_SERIAL_INPUT_DATA_READY: IRQ_SERIAL_INPUT_DATA_READY,
           IO_VCOUNT: IO_VCOUNT,
           IO_NMIEN: IO_NMIEN,
           IO_NMIRES_NMIST: IO_NMIRES_NMIST,
@@ -511,39 +348,16 @@
           IO_VSCROL: IO_VSCROL,
           IO_CHACTL: IO_CHACTL,
           IO_CHBASE: IO_CHBASE,
-          IO_COLBK: IO_COLBK,
-          IO_COLPF0: IO_COLPF0,
-          IO_COLPF1: IO_COLPF1,
-          IO_COLPF2: IO_COLPF2,
-          IO_COLPF3: IO_COLPF3,
-          IO_COLPM0_TRIG2: IO_COLPM0_TRIG2,
-          IO_PRIOR: IO_PRIOR,
           IO_HSCROL: IO_HSCROL,
-          ANTIC_MODE_INFO: ANTIC_MODE_INFO,
-          drawPlayerMissilesClock: drawPlayerMissilesClock,
-          fetchPmgDmaCycle: gtiaApi.fetchPmgDmaCycle,
-          pokeyTimerPeriodCpuCycles: pokeyTimerPeriodCpuCycles,
+          IO_GRACTL: IO_GRACTL,
+          IO_GRAFM_TRIG1: IO_GRAFM_TRIG1,
+          IO_GRAFP0_P1PL: IO_GRAFP0_P1PL,
+          IO_PMBASE: IO_PMBASE,
+          IO_VDELAY: IO_VDELAY,
+          drawGtiaCycle: gtiaApi.drawCycle,
+          pokey: pokeyAudioApi,
+          currentCycle: currentCycle,
           cycleTimedEventUpdate: cycleTimedEventUpdate,
-          PRIO_BKG: PRIO_BKG,
-          PRIO_PF0: PRIO_PF0,
-          PRIO_PF1: PRIO_PF1,
-          PRIO_PF2: PRIO_PF2,
-          PRIO_PF3: PRIO_PF3,
-          PRIO_M10_PM0: PRIO_M10_PM0,
-          PRIO_M10_PM1: PRIO_M10_PM1,
-          PRIO_M10_PM2: PRIO_M10_PM2,
-          PRIO_M10_PM3: PRIO_M10_PM3,
-          PRIORITY_TABLE_BKG_PF012: PRIORITY_TABLE_BKG_PF012,
-          PRIORITY_TABLE_BKG_PF013: PRIORITY_TABLE_BKG_PF013,
-          PRIORITY_TABLE_PF0123: PRIORITY_TABLE_PF0123,
-          SCRATCH_GTIA_COLOR_TABLE: SCRATCH_GTIA_COLOR_TABLE,
-          SCRATCH_COLOR_TABLE_A: SCRATCH_COLOR_TABLE_A,
-          SCRATCH_COLOR_TABLE_B: SCRATCH_COLOR_TABLE_B,
-          SCRATCH_BACKGROUND_TABLE: SCRATCH_BACKGROUND_TABLE,
-          fillGtiaColorTable: fillGtiaColorTable,
-          fillBkgPf012ColorTable: fillBkgPf012ColorTable,
-          decodeTextModeCharacter: decodeTextModeCharacter,
-          fillLine: fillLine,
         })
       : null;
   if (!anticApi) throw new Error("A8EAntic is not loaded");
@@ -742,8 +556,7 @@
       getTurbo: function () {
         return turbo;
       },
-      pokeyAudioResetState: pokeyAudioResetState,
-      pokeyAudioSetTurbo: pokeyAudioSetTurbo,
+      pokey: pokeyAudioApi,
       createExtendedMemory: ioApi.createExtendedMemory,
       basicRomMapped: ioApi.basicRomMapped,
       selfTestRomMapped: ioApi.selfTestRomMapped,
@@ -828,9 +641,7 @@
     function hardReset(options) {
       memoryHardReset(options || null);
       video.pixels.fill(0);
-      video.priority.fill(0);
       if (video.presentPixels) video.presentPixels.fill(0);
-      if (video.presentPriority) video.presentPriority.fill(0);
       debugRuntime.resetExecutionState();
       if (hDevice) {
         hDevice.resetChannels();
@@ -859,7 +670,6 @@
       pokeyAudioSetFillLevelHint: pokeyAudioSetFillLevelHint,
       pokeyAudioSetTurbo: pokeyAudioSetTurbo,
       pokeyAudioResetState: pokeyAudioResetState,
-      pokeyAudioOnRegisterWrite: pokeyAudioOnRegisterWrite,
       pokeyAudioSync: pokeyAudioSync,
       pokeyAudioConsume: pokeyAudioConsume,
     });
@@ -887,9 +697,7 @@
       warmReset: function () {
         ioApi.warmReset(machine.ctx);
       },
-      raisePokeyIrq: function (mask) {
-        ioApi.raisePokeyIrq(machine.ctx, mask);
-      },
+      pokey: pokeyAudioApi,
     });
     const onKeyDown = inputRuntime.onKeyDown;
     const onKeyUp = inputRuntime.onKeyUp;
@@ -903,9 +711,6 @@
     function publishVideoFrame() {
       if (video.presentPixels && video.presentPixels !== video.pixels) {
         video.presentPixels.set(video.pixels);
-      }
-      if (video.presentPriority && video.presentPriority !== video.priority) {
-        video.presentPriority.set(video.priority);
       }
     }
 
@@ -1135,8 +940,8 @@
         updateDebug("frame");
       }
 
+      pokeyAudioSync(machine.ctx, machine.ctx.cycleCounter);
       if (machine.audioState) {
-        pokeyAudioSync(machine.ctx, machine.audioState, machine.ctx.cycleCounter);
         if (
           machine.audioMode === "worklet" &&
           machine.audioNode &&

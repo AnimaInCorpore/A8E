@@ -58,4 +58,22 @@ u8 *Antic_PENV(_6502_Context_t *pContext, u8 *pValue);
 u8 *Antic_NMIEN(_6502_Context_t *pContext, u8 *pValue);
 u8 *Antic_NMIRES_NMIST(_6502_Context_t *pContext, u8 *pValue);
 
+/* Playfield modes (AHRM 4.4, 4.5 and 4.12, Table 7) */
+typedef struct
+{
+	u8 cRows; /* scan lines per mode line */
+	u8 cCyclesPerByte; /* length of the DMA clock ring, 0: no playfield */
+	u8 cShiftTaps; /* bits of the shift clock ring that shift */
+	u8 cBitsPerPixel;
+	u16 sCodes; /* ANx codes of the pixel values, one per nibble */
+} AnticModeInfo_t;
+
+extern const AnticModeInfo_t g_aAnticModeInfo[16];
+
+u8 Antic_IsHiresMode(u8 cInstruction);
+u8 Antic_Read(_6502_Context_t *pContext, u16 sAddress);
+u8 Antic_ReadIdleBus(_6502_Context_t *pContext, u32 lCycle);
+u8 Antic_PlayfieldDma(_6502_Context_t *pContext, u32 lCycle);
+void Antic_ShiftPlayfield(_6502_Context_t *pContext, u32 lCycle);
+
 #endif

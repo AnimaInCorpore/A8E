@@ -90,4 +90,7 @@ u8 *Gtia_GRACTL(_6502_Context_t *pContext, u8 *pValue);
 u8 *Gtia_HITCLR(_6502_Context_t *pContext, u8 *pValue);
 u8 *Gtia_CONSOL(_6502_Context_t *pContext, u8 *pValue);
 
+/* Outputs color clocks 2 * lCycle - 1 and 2 * lCycle. */
+void Gtia_DrawCycle(_6502_Context_t *pContext, u32 lCycle);
+
 #endif

@@ -3,8 +3,7 @@
 
   const SOURCE_EXTS = new Set(["ASM", "S", "SRC", "TXT", "INC", "MAC"]);
   const PANEL_MIN_HEIGHT = 340;
-  const PANEL_MAX_HEIGHT_RATIO = 1.0;
-  const PANEL_DEFAULT_EXTRA_HEIGHT = 120;
+  const PANEL_MARGIN = 24;
   const DEFAULT_SOURCE_TEMPLATE = [
     "; Atari 8-bit 6502 source",
     ".ORG $2000",
@@ -400,9 +399,10 @@
       continueBtn.title = pause
         ? "Pause execution and keep current state for debugging"
         : "Continue execution until the next breakpoint";
-      continueBtn.innerHTML = pause
-        ? "<i class=\"fa-solid fa-pause\"></i> Pause"
-        : "<i class=\"fa-solid fa-play\"></i> Continue";
+      window.A8EUI.setIcon(continueBtn, pause ? "pause" : "play");
+      continueBtn.querySelector(".asm-continue-text").textContent = pause
+        ? "Pause"
+        : "Continue";
     }
 
     function setDebugControlsMode(mode) {
@@ -741,12 +741,15 @@
       if (!debugState || typeof debugState !== "object") return;
       lastDebugState = debugState;
       const previousDebugLine = currentDebugLine;
-      if (typeof debugState.pc === "number")
-        {currentDebugAddress = debugState.pc & 0xffff;}
-      else currentDebugAddress = null;
+      // Only a paused machine has a current line. While it runs this arrives
+      // every frame, and rebuilding the gutter then would swallow clicks on it.
+      currentDebugAddress =
+        !debugState.running && typeof debugState.pc === "number"
+          ? debugState.pc & 0xffff
+          : null;
       updateCurrentDebugLine();
       setDebugStatus(formatDebugStatus(debugState));
-      queueBreakpointGutterRefresh();
+      if (currentDebugLine !== previousDebugLine) queueBreakpointGutterRefresh();
 
       const debugReason = String(debugState.reason || "").toLowerCase();
       if (
@@ -1141,12 +1144,14 @@
       setStatus("Continuing execution.", "success");
     }
 
-    function sizePanelToViewport() {
-      const clientH = document.documentElement.clientHeight || window.innerHeight || 0;
-      const topbar = document.querySelector(".topbar");
-      const topbarH = topbar ? topbar.getBoundingClientRect().height : 0;
-      const h = Math.max(PANEL_MIN_HEIGHT, clientH - topbarH);
-      panel.style.height = h + "px";
+    // The panel may take the whole window, less a toolbar that sticks to its
+    // top (the scroll padding).
+    function setPanelHeight(height) {
+      const root = document.documentElement;
+      const topbarH = parseFloat(window.getComputedStyle(root).scrollPaddingTop) || 0;
+      const max = root.clientHeight - topbarH - PANEL_MARGIN;
+      panel.style.height =
+        Math.max(PANEL_MIN_HEIGHT, Math.min(max, height)) + "px";
     }
 
     function focusEditorNoScroll() {
@@ -1159,7 +1164,8 @@
     }
 
     button.addEventListener("click", function () {
-      const active = button.classList.toggle("active");
+      const active = panel.hidden;
+      window.A8EUI.setToggle(button, active);
       panel.hidden = !active;
       if (active) {
         refreshSourceList();
@@ -1169,10 +1175,11 @@
         } else if (!editor.value) {
           clearErrorList();
         }
-        sizePanelToViewport();
+        setPanelHeight(Infinity);
         queueHighlightRefresh();
         queueBreakpointGutterRefresh();
         focusEditorNoScroll();
+        panel.scrollIntoView({ block: "nearest" });
       }
     });
 
@@ -1208,44 +1215,27 @@
       if (lineNo > 0) jumpEditorToLine(lineNo);
     });
 
-    /* ---- Resize handle (drag to change panel height) ---- */
+    /* ---- Resize handle: drag, or arrow keys when focused ---- */
     const resizeHandle = panel.querySelector(".asm-resize-handle");
     if (resizeHandle) {
-      let dragStartY = 0;
-      let dragStartH = 0;
+      let dragOffset = null;
 
-      function onResizeMove(e) {
-        const dy = (e.clientY || e.touches && e.touches[0].clientY || 0) - dragStartY;
-        const clientH = document.documentElement.clientHeight || window.innerHeight;
-        const topbar = document.querySelector(".topbar");
-        const topbarH = topbar ? topbar.getBoundingClientRect().height : 0;
-        const newH = Math.max(PANEL_MIN_HEIGHT, Math.min(clientH - topbarH, dragStartH + dy));
-        panel.style.height = newH + "px";
-      }
-
-      function onResizeEnd() {
-        document.removeEventListener("mousemove", onResizeMove);
-        document.removeEventListener("mouseup", onResizeEnd);
-        document.removeEventListener("touchmove", onResizeMove);
-        document.removeEventListener("touchend", onResizeEnd);
-        document.body.style.cursor = "";
-        document.body.style.userSelect = "";
-      }
-
-      function onResizeStart(e) {
+      resizeHandle.addEventListener("pointerdown", function (e) {
+        dragOffset = panel.offsetHeight - e.clientY;
+        resizeHandle.setPointerCapture(e.pointerId);
         e.preventDefault();
-        dragStartY = e.clientY || e.touches && e.touches[0].clientY || 0;
-        dragStartH = panel.getBoundingClientRect().height;
-        document.body.style.cursor = "ns-resize";
-        document.body.style.userSelect = "none";
-        document.addEventListener("mousemove", onResizeMove);
-        document.addEventListener("mouseup", onResizeEnd);
-        document.addEventListener("touchmove", onResizeMove);
-        document.addEventListener("touchend", onResizeEnd);
-      }
-
-      resizeHandle.addEventListener("mousedown", onResizeStart);
-      resizeHandle.addEventListener("touchstart", onResizeStart, { passive: false });
+      });
+      resizeHandle.addEventListener("pointermove", function (e) {
+        if (dragOffset !== null) setPanelHeight(dragOffset + e.clientY);
+      });
+      resizeHandle.addEventListener("lostpointercapture", function () {
+        dragOffset = null;
+      });
+      resizeHandle.addEventListener("keydown", function (e) {
+        if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+        e.preventDefault();
+        setPanelHeight(panel.offsetHeight + (e.key === "ArrowDown" ? 24 : -24));
+      });
     }
 
     if (typeof hostFs.onChange === "function") {
@@ -1296,7 +1286,7 @@
     }
     if (lastDebugState) applyDebugState(lastDebugState);
     panel.hidden = true;
-    button.classList.remove("active");
+    window.A8EUI.setToggle(button, false);
     clearErrorList();
   }
 

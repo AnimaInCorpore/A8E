@@ -162,43 +162,8 @@
     if (!video || typeof video !== "object") return null;
     return {
       pixels: new Uint8Array(video.pixels),
-      priority: new Uint16Array(video.priority),
       presentPixels: new Uint8Array(video.presentPixels || video.pixels),
-      presentPriority: new Uint16Array(video.presentPriority || video.priority),
-      playfieldScratchPixels: new Uint8Array(video.playfieldScratchPixels),
-      playfieldScratchPriority: new Uint16Array(video.playfieldScratchPriority),
     };
-  }
-
-  function restorePriorityBuffer(target, source) {
-    if (!source) return;
-
-    const isView =
-      typeof ArrayBuffer !== "undefined" &&
-      typeof ArrayBuffer.isView === "function" &&
-      ArrayBuffer.isView(source);
-
-    if (source instanceof Uint16Array) {
-      target.set(source.subarray(0, target.length), 0);
-      return;
-    }
-
-    const bytes = isView
-      ? new Uint8Array(source.buffer, source.byteOffset | 0, source.byteLength | 0)
-      : new Uint8Array(source);
-
-    if (bytes.byteLength >= target.length * 2 && (bytes.byteLength & 1) === 0) {
-      const words = new Uint16Array(
-        bytes.buffer,
-        bytes.byteOffset | 0,
-        (bytes.byteLength / 2) | 0,
-      );
-      target.set(words.subarray(0, target.length), 0);
-      return;
-    }
-
-    const count = Math.min(bytes.length, target.length);
-    for (let i = 0; i < count; i++) target[i] = bytes[i] & 0xff;
   }
 
   function restoreVideoState(video, snapshot) {
@@ -206,16 +171,9 @@
     const state = snapshot && typeof snapshot === "object" ? snapshot : {};
 
     video.pixels.fill(0);
-    video.priority.fill(0);
     if (video.presentPixels) video.presentPixels.fill(0);
-    if (video.presentPriority) video.presentPriority.fill(0);
-    video.playfieldScratchPixels.fill(0);
-    video.playfieldScratchPriority.fill(0);
     if (state.pixels) {
       video.pixels.set(new Uint8Array(state.pixels).subarray(0, video.pixels.length), 0);
-    }
-    if (state.priority) {
-      restorePriorityBuffer(video.priority, state.priority);
     }
     if (state.presentPixels && video.presentPixels) {
       video.presentPixels.set(
@@ -227,23 +185,6 @@
         new Uint8Array(state.pixels).subarray(0, video.presentPixels.length),
         0,
       );
-    }
-    if (state.presentPriority && video.presentPriority) {
-      restorePriorityBuffer(video.presentPriority, state.presentPriority);
-    } else if (state.priority && video.presentPriority) {
-      restorePriorityBuffer(video.presentPriority, state.priority);
-    }
-    if (state.playfieldScratchPixels) {
-      video.playfieldScratchPixels.set(
-        new Uint8Array(state.playfieldScratchPixels).subarray(
-          0,
-          video.playfieldScratchPixels.length,
-        ),
-        0,
-      );
-    }
-    if (state.playfieldScratchPriority) {
-      restorePriorityBuffer(video.playfieldScratchPriority, state.playfieldScratchPriority);
     }
   }
 
@@ -297,10 +238,10 @@
       debugRuntime && typeof debugRuntime.suspendBreakpoints === "function"
         ? debugRuntime.suspendBreakpoints()
         : null;
-    const startCycle = machine.ctx.cycleCounter | 0;
+    const startCycle = machine.ctx.cycleCounter;
     let endCycle = startCycle;
     try {
-      endCycle = CPU.run(machine.ctx, startCycle + remainingCycles) | 0;
+      endCycle = CPU.run(machine.ctx, startCycle + remainingCycles);
     } catch (err) {
       if (debugRuntime && typeof debugRuntime.onExecutionError === "function") {
         debugRuntime.onExecutionError(err);
@@ -312,7 +253,7 @@
       }
     }
 
-    let executed = (endCycle - startCycle) | 0;
+    let executed = endCycle - startCycle;
     if (executed < 0) executed = 0;
     if (executed > remainingCycles) executed = remainingCycles;
     if (executed !== remainingCycles) {

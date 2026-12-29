@@ -855,8 +855,8 @@
         if (typeof snapshot.config.keyboardMappingMode === "string")
           {keyboardMappingMode = snapshot.config.keyboardMappingMode === "original" ? "original" : "translated";}
       }
-      if (snapshot.debug) emitDebugState(snapshot.debug);
       syncReadyFlag();
+      if (snapshot.debug) emitDebugState(snapshot.debug);
     }
 
     function cloneDebugState(raw) {

@@ -287,6 +287,14 @@
         return applyBreakpoints(addresses, true);
       }
 
+      // Lets the next instruction run although it has a breakpoint. One that
+      // has already begun is past its breakpoint check.
+      function allowBreakpointAt(pc) {
+        if (breakpointSet[String(pc)] && !machine.ctx.pending) {
+          breakpointResumeAddress = pc;
+        }
+      }
+
       function resetExecutionState() {
         removeStepOverHook();
         breakpointHitAddress = -1;
@@ -457,18 +465,25 @@
 
       function executeSingleInstruction() {
         const ctx = machine.ctx;
+        // Stops the CPU even in the middle of a scan line; the beam finishes
+        // the line and the CPU catches up with the next steps.
+        ctx.stopAtInstruction = (ctx.instructionCounter + 1) >>> 0;
+        try {
+          return runToNextInstruction(ctx);
+        } finally {
+          ctx.stopAtInstruction = -1;
+        }
+      }
+
+      function runToNextInstruction(ctx) {
         const startCycleCounter = ctx.cycleCounter >>> 0;
         const startInstructionCounter = ctx.instructionCounter >>> 0;
         let safetyCounter = 0;
         clearLastStopState();
-        // A single CPU.run call can execute several instructions when it runs
-        // an ANTIC draw-line event (the renderer steps the CPU through the
-        // line), so stop as soon as the counter moved instead of waiting for
-        // an exact +1 that may be skipped.
         while ((ctx.instructionCounter >>> 0) === startInstructionCounter) {
-          const beforeCycles = ctx.cycleCounter | 0;
+          const beforeCycles = ctx.cycleCounter;
           try {
-            CPU.run(ctx, (ctx.cycleCounter | 0) + 1);
+            CPU.run(ctx, ctx.cycleCounter + 1);
           } catch (err) {
             onExecutionError(err);
             return {
@@ -503,7 +518,7 @@
                 ((ctx.cycleCounter >>> 0) - startCycleCounter) >>> 0,
             };
           }
-          if ((ctx.cycleCounter | 0) <= beforeCycles) {
+          if (ctx.cycleCounter <= beforeCycles) {
             safetyCounter++;
             if (safetyCounter > 100000) {
               return {
@@ -592,7 +607,7 @@
         if (machine.running) return false;
         const ctx = machine.ctx;
         const pc = ctx.cpu.pc & 0xffff;
-        if (breakpointSet[String(pc)]) breakpointResumeAddress = pc;
+        allowBreakpointAt(pc);
         breakpointHitAddress = -1;
         const result = executeSingleInstruction();
         if (!result.ok) {
@@ -649,7 +664,7 @@
         const startInstructionCounter = ctx.instructionCounter >>> 0;
         const startPc = ctx.cpu.pc & 0xffff;
 
-        if (breakpointSet[String(startPc)]) breakpointResumeAddress = startPc;
+        allowBreakpointAt(startPc);
         breakpointHitAddress = -1;
         clearLastStopState();
 
@@ -774,7 +789,7 @@
         }
         const ctx = machine.ctx;
         const pc = ctx.cpu.pc & 0xffff;
-        if (breakpointSet[String(pc)]) breakpointResumeAddress = pc;
+        allowBreakpointAt(pc);
         breakpointHitAddress = -1;
         const result = executeSingleInstruction();
         return finalizePausedRun(

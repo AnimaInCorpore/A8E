@@ -24,6 +24,8 @@ extern SDL_Window *g_pSdlWindow;
 
 #include "6502.h"
 #include "AtariIo.h"
+#include "Gtia.h"
+#include "Pia.h"
 #include "Pokey.h"
 
 /********************************************************************
@@ -43,44 +45,44 @@ typedef struct
 	u8 aUnused[8];
 } AtrHeader_t;
 
+/* One audio channel with its countdown timer (AHRM 5.3). */
 typedef struct
 {
-	u8 audf;
-	u8 audc;
-
-	u32 counter;
-	u8 output;
-
-	u32 clk_div_cycles;
-	u32 clk_acc_cycles;
-} PokeyAudioChannel_t;
+	u64 fire; /* cycle of the next underflow as IRQST shows it, or CYCLE_NEVER */
+	u64 reload; /* cycle of the last forced reload (STIMER, two-tone resync) */
+	u32 count; /* clock pulses until the underflow, as of the last (re)start; 0 once it is certain */
+	u8 output; /* noise/tone flip-flop */
+} PokeyChannel_t;
 
 typedef struct
 {
+	u64 last_cycle; /* timers and audio are up to date to this cycle */
+	u64 clock_start; /* SKCTL write that left initialization mode, or CYCLE_NEVER in it */
+	PokeyChannel_t aChannels[4];
+	u8 aHighPass[2]; /* high-pass flip-flops of channels 1 and 2 */
+	u8 receiving; /* the serial input is shifting in a byte */
+
 	u32 sample_rate_hz;
-	u32 cpu_hz;
-
-	u64 last_cycle;
-
-	/* 32.32 fixed-point audio sample time in CPU cycles. */
-	u64 cycles_per_sample_fp;
-
-	/* POKEY polynomial counters clocked at ~1.77MHz (PAL). */
-	u32 lfsr17;
-	u16 lfsr9;
-	u8 lfsr5;
-	u8 lfsr4;
-
-	/* High-pass filter latches (AUDCTL bit2/bit1). */
-	u8 hp1_latch;
-	u8 hp2_latch;
 	SDL_AudioSpec have;
 	int audio_subsystem_started;
 	int audio_opened;
 
-	/* Sample phase (32.32 fixed-point CPU cycles since last output sample). */
-	u64 sample_phase_fp;
-	int64_t sample_accum;
+	/* The sample being built: its length in cycles, the cycles covered so far
+	   and the levels summed over them. */
+	double cycles_per_sample; /* follows the ring fill level */
+	double cycles_per_sample_base; /* nominal rate */
+	double sample_cycles;
+	double sample_pokey;
+	double sample_speaker;
+
+	/* AC coupling of the two amplifier stages (AHRM E.3, E.5). */
+	double stage1_rate;
+	double stage1_level;
+	double stage2_rate;
+	double stage2_level;
+
+	int16_t aSamples[128]; /* finished samples on their way to the ring */
+	u32 sample_count;
 
 	/* Last emitted sample (for underrun hold). */
 	int16_t last_sample;
@@ -91,26 +93,8 @@ typedef struct
 	u32 ring_read;
 	u32 ring_write;
 	u32 ring_count;
-
-	/* Dynamic sample rate adjustment for audio/emulation sync. */
-	u64 cycles_per_sample_fp_base; /* nominal rate */
 	u32 target_buffer_samples; /* ideal fill level */
-
-	u8 audctl;
-	u8 skctl;
-	PokeyAudioChannel_t aChannels[4];
-
-	/* DC block (AC coupling): removes low-frequency bias from unipolar mixer output. */
-	float dc_block_r;
-	float dc_block_x1;
-	float dc_block_y1;
 } PokeyState_t;
-
-static u64 PokeyMasterReferenceCycle(_6502_Context_t *pContext)
-{
-	(void)pContext;
-	return pContext->llCycleCounter;
-}
 
 static u32 PokeyAudio_ClampU32(u32 v, u32 lo, u32 hi)
 {
@@ -201,6 +185,14 @@ static void PokeyAudio_RingWrite(PokeyState_t *pPokey, const int16_t *pSamples, 
 		}
 	}
 
+	/* Keep the ring near its target level: up to 2% more or fewer samples. */
+	{
+		double delta = ((double)pPokey->ring_count - pPokey->target_buffer_samples) / pPokey->target_buffer_samples;
+
+		delta = delta > 1.0 ? 1.0 : delta;
+		pPokey->cycles_per_sample = pPokey->cycles_per_sample_base * (1.0 + 0.02 * delta);
+	}
+
 	if(pPokey->audio_opened)
 	{
 		SDL_UnlockAudio();
@@ -269,567 +261,459 @@ static void PokeyAudio_Callback(void *userdata, Uint8 *stream, int len)
 	}
 }
 
+static PokeyState_t *Pokey_GetState(_6502_Context_t *pContext)
+{
+	return (PokeyState_t *)((IoData_t *)pContext->pIoData)->pPokey;
+}
+
+/********************************************************************
+*
+*
+* Clocks, timers and noise generators
+*
+*
+********************************************************************/
+
+/* Cycles from the clock pulse that makes a timer underflow until IRQST shows
+   it. The counter is reloaded one cycle earlier (AHRM 5.2, 5.3). */
+#define TIMER_FIRE_DELAY 5
+
+/* A linked high timer underflows three cycles after its low timer. */
+#define TIMER_LINK_DELAY 3
+
+/* STIMER reloads the counters three cycles after the write. */
+#define STIMER_RELOAD_DELAY 3
+
+/* The polynomial counters shift once per cycle, so their outputs only depend
+   on the time since initialization mode ended (AHRM 5.5). RANDOM shows eight
+   bits of the 9- or 17-bit counter; the audio circuits see its inverted
+   bit 0. */
+#define POLY9_PERIOD 511u
+#define POLY17_PERIOD 131071u
+
+static u8 m_aRandom9[POLY9_PERIOD];
+static u8 m_aRandom17[POLY17_PERIOD];
+
+static const u8 m_aPoly4[15] = {0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 1};
+
+/* The 5-bit pattern of AHRM 5.5 inverted: the audio circuits see a constant 1
+   in initialization mode. */
+static const u8 m_aPoly5[31] = {
+	1, 1, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 0, 1,
+	0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 0};
+
+static void Pokey_InitRandomTables(void)
+{
+	u32 l9 = 0x1ff;
+	u32 l17 = 0x1ffff;
+	u32 i;
+
+	for(i = 0; i < POLY17_PERIOD; i++)
+	{
+		if(i < POLY9_PERIOD)
+		{
+			m_aRandom9[i] = (u8)(l9 >> 1);
+			l9 = (l9 >> 1) | (((l9 ^ (l9 >> 5)) & 1u) << 8);
+		}
+		m_aRandom17[i] = (u8)l17;
+		l17 = ((l17 >> 1) & 0xff7fu) | ((((l17 >> 8) ^ (l17 >> 13)) & 1u) << 7) | ((l17 & 1u) << 16);
+	}
+}
+
+/* Shifts of the polynomial counters up to a cycle. The first one shows two
+   cycles after the write that ends initialization mode: STA SKCTL + LDA
+   RANDOM reads $1F (AHRM 5.5). */
+static u64 Pokey_PolyShifts(PokeyState_t *pPokey, u64 llCycle)
+{
+	if(pPokey->clock_start == CYCLE_NEVER || llCycle <= pPokey->clock_start)
+	{
+		return 0;
+	}
+
+	return llCycle - pPokey->clock_start - 1;
+}
+
+static u8 Pokey_Random(_6502_Context_t *pContext, u64 llShifts)
+{
+	return (SRAM[IO_AUDCTL_ALLPOT] & 0x80)
+		? m_aRandom9[llShifts % POLY9_PERIOD]
+		: m_aRandom17[llShifts % POLY17_PERIOD];
+}
+
+/* AUDCTL bits 4 and 3 link channels 1+2 and 3+4 (index 1 and 3 is high). */
+static u8 Pokey_IsLinkedHigh(_6502_Context_t *pContext, u32 lChannel)
+{
+	u8 cAudctl = SRAM[IO_AUDCTL_ALLPOT];
+
+	return (u8)((lChannel == 1 && (cAudctl & 0x10)) || (lChannel == 3 && (cAudctl & 0x08)));
+}
+
+/* Cycles between two pulses of a channel's clock: AUDCTL bits 6 and 5 give
+   channels 1 and 3 the machine clock, bit 0 selects 15 or 64 kHz (AHRM 5.4). */
+static u32 Pokey_ClockPeriod(_6502_Context_t *pContext, u32 lChannel)
+{
+	u8 cAudctl = SRAM[IO_AUDCTL_ALLPOT];
+
+	if((lChannel == 0 && (cAudctl & 0x40)) || (lChannel == 2 && (cAudctl & 0x20)))
+	{
+		return 1;
+	}
+
+	return (cAudctl & 0x01) ? CYCLES_PER_LINE : 28;
+}
+
+/* First pulse of a clock at or after llCycle. The 64 and 15 kHz clocks are
+   free-running: only initialization mode stops and resets them, and they pulse
+   19 and 78 cycles after it ends (AHRM 5.2). */
+static u64 Pokey_NextClockPulse(PokeyState_t *pPokey, u32 lPeriod, u64 llCycle)
+{
+	u64 llFirst;
+
+	if(lPeriod == 1)
+	{
+		return llCycle;
+	}
+	if(pPokey->clock_start == CYCLE_NEVER)
+	{
+		return CYCLE_NEVER;
+	}
+
+	llFirst = pPokey->clock_start + (lPeriod == 28 ? 19 : 78);
+	if(llCycle <= llFirst)
+	{
+		return llFirst;
+	}
+
+	return llFirst + (llCycle - llFirst + lPeriod - 1) / lPeriod * lPeriod;
+}
+
+/* Asynchronous receive mode (SKCTL bit 4) holds timers 3 and 4 in reset until
+   a start bit arrives (AHRM 5.6). */
+static u8 Pokey_IsHeldInReset(_6502_Context_t *pContext, PokeyState_t *pPokey, u32 lChannel)
+{
+	return (u8)(lChannel >= 2 && (SRAM[IO_SKCTL_SKSTAT] & 0x10) && !pPokey->receiving);
+}
+
+/* Let a counter run on from llCycle with its `count` pulses to go. A linked
+   high timer has no clock of its own: its low timer counts it down. */
+static void Pokey_StartTimer(_6502_Context_t *pContext, PokeyState_t *pPokey, u32 lChannel, u64 llCycle)
+{
+	PokeyChannel_t *pChannel = &pPokey->aChannels[lChannel];
+	u32 lPeriod = Pokey_ClockPeriod(pContext, lChannel);
+	u64 llPulse = Pokey_NextClockPulse(pPokey, lPeriod, llCycle);
+
+	if(llPulse == CYCLE_NEVER || Pokey_IsLinkedHigh(pContext, lChannel) ||
+	   Pokey_IsHeldInReset(pContext, pPokey, lChannel))
+	{
+		pChannel->fire = CYCLE_NEVER;
+		return;
+	}
+
+	pChannel->fire = llPulse + (u64)(pChannel->count - 1) * lPeriod + TIMER_FIRE_DELAY;
+}
+
+/* AUDF = N counts N + 1 pulses; it is read only here (AHRM 5.3). */
+static void Pokey_ReloadTimer(_6502_Context_t *pContext, PokeyState_t *pPokey, u32 lChannel, u64 llCycle)
+{
+	pPokey->aChannels[lChannel].count = SRAM[IO_AUDF1_POT0 + 2 * lChannel] + 1u;
+	Pokey_StartTimer(pContext, pPokey, lChannel, llCycle);
+}
+
+/* STIMER and the two-tone resync reload a counter without firing it, but come
+   too late for an underflow that shows by the reload cycle (AHRM 5.3, 5.6). */
+static void Pokey_ForceReload(_6502_Context_t *pContext, PokeyState_t *pPokey, u32 lChannel, u64 llCycle)
+{
+	PokeyChannel_t *pChannel = &pPokey->aChannels[lChannel];
+
+	pChannel->reload = llCycle;
+	if(pChannel->fire == CYCLE_NEVER || pChannel->fire > llCycle)
+	{
+		Pokey_ReloadTimer(pContext, pPokey, lChannel, llCycle);
+	}
+}
+
+/* AUDCTL and SKCTL switch the clocks under the running counters. Take the
+   pulses still to go before the change... */
+static void Pokey_StopTimers(_6502_Context_t *pContext, PokeyState_t *pPokey, u64 llCycle)
+{
+	u32 i;
+
+	for(i = 0; i < 4; i++)
+	{
+		PokeyChannel_t *pChannel = &pPokey->aChannels[i];
+		u32 lPeriod = Pokey_ClockPeriod(pContext, i);
+		u64 llLastPulse = pChannel->fire - TIMER_FIRE_DELAY;
+
+		if(pChannel->fire == CYCLE_NEVER || pChannel->count == 0)
+		{
+			continue;
+		}
+
+		pChannel->count = llLastPulse > llCycle
+			? (u32)((llLastPulse - Pokey_NextClockPulse(pPokey, lPeriod, llCycle + 1)) / lPeriod) + 1
+			: 0;
+	}
+}
+
+/* ...and count them with the new clock after it. */
+static void Pokey_RestartTimers(_6502_Context_t *pContext, PokeyState_t *pPokey, u64 llCycle)
+{
+	u32 i;
+
+	for(i = 0; i < 4; i++)
+	{
+		if(pPokey->aChannels[i].count != 0)
+		{
+			Pokey_StartTimer(pContext, pPokey, i, llCycle + 1);
+		}
+	}
+}
+
+/* A timer pulse clocks the noise/tone flip-flop (AHRM 5.3, Table 8). It does
+   so in volume-only mode as well, where the output just is not used. The noise
+   reaches channels 1 to 4 one clock apart (AHRM 5.5). */
+static void Pokey_ClockOutput(_6502_Context_t *pContext, PokeyState_t *pPokey, u32 lChannel, u64 llCycle)
+{
+	PokeyChannel_t *pChannel = &pPokey->aChannels[lChannel];
+	u8 cAudc = SRAM[IO_AUDC1_POT1 + 2 * lChannel];
+	u64 llShifts = Pokey_PolyShifts(pPokey, llCycle);
+
+	llShifts = llShifts > lChannel ? llShifts - lChannel : 0;
+
+	if((cAudc & 0x80) || m_aPoly5[llShifts % 31])
+	{
+		if(cAudc & 0x20)
+		{
+			pChannel->output ^= 1;
+		}
+		else if(cAudc & 0x40)
+		{
+			pChannel->output = m_aPoly4[llShifts % 15];
+		}
+		else
+			pChannel->output = (u8)(~Pokey_Random(pContext, llShifts) & 1);
+	}
+
+	/* Channels 3 and 4 clock the high-pass flip-flops of 1 and 2. */
+	if((lChannel == 2 && (SRAM[IO_AUDCTL_ALLPOT] & 0x04)) || (lChannel == 3 && (SRAM[IO_AUDCTL_ALLPOT] & 0x02)))
+	{
+		pPokey->aHighPass[lChannel - 2] = pPokey->aChannels[lChannel - 2].output;
+	}
+}
+
+static void Pokey_FireTimer(_6502_Context_t *pContext, PokeyState_t *pPokey, u32 lChannel, u64 llCycle)
+{
+	static const u8 aIrqs[4] = {IRQ_TIMER_1, IRQ_TIMER_2, 0, IRQ_TIMER_4};
+	PokeyChannel_t *pChannel = &pPokey->aChannels[lChannel];
+	u8 cSkctl = SRAM[IO_SKCTL_SKSTAT];
+	u8 bForced = (u8)(pChannel->reload >= llCycle);
+	u64 llReload = bForced ? pChannel->reload : llCycle - 1;
+
+	if(!bForced && lChannel < 3 && Pokey_IsLinkedHigh(pContext, lChannel + 1))
+	{
+		/* A linked low timer is not reloaded; it wraps around and counts the
+		   high timer down, which then reloads both (AHRM 5.3). */
+		pChannel->count = 256;
+		Pokey_StartTimer(pContext, pPokey, lChannel, llCycle - TIMER_FIRE_DELAY + 1);
+		if(pChannel[1].count != 0 && --pChannel[1].count == 0)
+		{
+			pChannel[1].fire = llCycle + TIMER_LINK_DELAY;
+		}
+	}
+	else
+		Pokey_ReloadTimer(pContext, pPokey, lChannel, llReload);
+
+	if(Pokey_IsLinkedHigh(pContext, lChannel))
+	{
+		Pokey_ReloadTimer(pContext, pPokey, lChannel - 1, llReload);
+	}
+
+	Pokey_ClockOutput(pContext, pPokey, lChannel, llCycle);
+
+	if(aIrqs[lChannel])
+	{
+		Pokey_RaiseIrq(pContext, aIrqs[lChannel]);
+	}
+
+	/* Two-tone mode (SKCTL bit 3) resyncs timers 1 and 2 two cycles after a
+	   reload of timer 2, or of timer 1 while the serial output sends a 1. The
+	   data bits of a cassette transfer are not modeled; the output idles at 1
+	   unless the force break bit is set (AHRM 5.6). */
+	if((cSkctl & 0x08) && (lChannel == 1 || (lChannel == 0 && !(cSkctl & 0x80))))
+	{
+		Pokey_ForceReload(pContext, pPokey, 0, llCycle + 1);
+		Pokey_ForceReload(pContext, pPokey, 1, llCycle + 1);
+	}
+}
+
+/* Schedule the next timer underflow that can raise an enabled IRQ. Linking and
+   two-tone mode tie the two timers of a pair together, so watch both. */
+static void Pokey_UpdateTimerEvent(_6502_Context_t *pContext, PokeyState_t *pPokey)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+	u8 cIrqen = SRAM[IO_IRQEN_IRQST];
+	u64 llNext = CYCLE_NEVER;
+
+	if(cIrqen & (IRQ_TIMER_1 | IRQ_TIMER_2))
+	{
+		llNext = MIN(pPokey->aChannels[0].fire, pPokey->aChannels[1].fire);
+	}
+	if(cIrqen & IRQ_TIMER_4)
+	{
+		llNext = MIN(llNext, pPokey->aChannels[2].fire);
+		llNext = MIN(llNext, pPokey->aChannels[3].fire);
+	}
+
+	pIoData->llPokeyTimerCycle = llNext;
+	AtariIoCycleTimedEventUpdate(pContext);
+}
+
+/* The period of timer 2 or 4, the serial output clocks, or 0 while its clock
+   is stopped (AHRM 5.3). */
+static u64 Pokey_SerialTimerPeriod(_6502_Context_t *pContext, PokeyState_t *pPokey, u32 lChannel)
+{
+	u32 lDivisor = SRAM[IO_AUDF1_POT0 + 2 * lChannel] + 1u;
+	u32 lPeriod = Pokey_ClockPeriod(pContext, lChannel);
+
+	if(Pokey_IsLinkedHigh(pContext, lChannel))
+	{
+		lDivisor = (lDivisor - 1u) * 256u + SRAM[IO_AUDF1_POT0 + 2 * (lChannel - 1)] + 1u;
+		lPeriod = Pokey_ClockPeriod(pContext, lChannel - 1);
+		if(lPeriod == 1)
+		{
+			return lDivisor + 6ull;
+		}
+	}
+
+	return pPokey->clock_start == CYCLE_NEVER ? 0 : (u64)lDivisor * lPeriod;
+}
+
+/********************************************************************
+*
+*
+* Audio output
+*
+*
+********************************************************************/
+
 /* Channel DAC output in 0.01 V steps: the volume bits weigh 0.12, 0.26, 0.56
    and 1.12 V (AHRM E.2). */
-static const int32_t g_pokey_chan_level[16] = {
+static const u16 m_aChannelLevel[16] = {
 	0, 12, 26, 38, 56, 68, 82, 94,
 	112, 124, 138, 150, 168, 180, 194, 206};
 
-#define POKEY_MIX_LEVEL_MAX (206 * 4)
-#define POKEY_MIX_OUTPUT_MAX 26000
+#define MIX_LEVEL_MAX (206 * 4)
 
 /* The summed DAC output saturates (AHRM E.2): linear up to 14% of the
-   four-channel maximum, then exponential. Maps the level sum to the output. */
-static int32_t g_pokey_mix_output[POKEY_MIX_LEVEL_MAX + 1];
+   four-channel maximum, then exponential. Maps the level sum to 0..1. */
+static double m_aMixOutput[MIX_LEVEL_MAX + 1];
+
+/* CONSOL bit 3 against the POKEY output, about one channel at volume 8. The
+   AHRM gives no figure (E.4). */
+#define SPEAKER_LEVEL 0.3
+
+#define OUTPUT_GAIN 0.75
 
 static void PokeyAudio_InitMixTable(void)
 {
 	u32 i;
 
-	for(i = 0; i <= POKEY_MIX_LEVEL_MAX; i++)
+	for(i = 0; i <= MIX_LEVEL_MAX; i++)
 	{
-		double x = (double)i / POKEY_MIX_LEVEL_MAX;
-		double y = x <= 0.14
+		double x = (double)i / MIX_LEVEL_MAX;
+
+		m_aMixOutput[i] = x <= 0.14
 			? 2.171 * x
 			: 2.171 * (0.14 + (1.0 - exp(-2.85 * (x - 0.14))) / 2.85);
-
-		g_pokey_mix_output[i] = (int32_t)(y * POKEY_MIX_OUTPUT_MAX + 0.5);
 	}
 }
 
-static void PokeyAudio_RecomputeClocks(PokeyAudioChannel_t *pChannels, u8 audctl)
+static double PokeyAudio_Level(_6502_Context_t *pContext, PokeyState_t *pPokey)
 {
-	u32 base = (audctl & 0x01) ? (u32)CYCLES_PER_LINE : 28u;
-
-	/* Channel 1 (AUDF1/AUDC1). */
-	pChannels[0].clk_div_cycles = (audctl & 0x40) ? 1u : base;
-	/* Channel 2: in 16-bit mode (AUDCTL bit4), it is clocked by channel 1. */
-	pChannels[1].clk_div_cycles = base;
-	/* Channel 3 (AUDF3/AUDC3). */
-	pChannels[2].clk_div_cycles = (audctl & 0x20) ? 1u : base;
-	/* Channel 4: in 16-bit mode (AUDCTL bit3), it is clocked by channel 3. */
-	pChannels[3].clk_div_cycles = base;
-}
-
-/* Polynomials clocked by the ~1.79MHz (PAL) master clock.
-   The exact stepping matters for the perceived noise/buzz; these taps
-   match widely used reference implementations. */
-
-/* poly4/poly5: shift left, new bit in bit0. */
-static u8 PokeyAudio_Poly4Step(u8 l4)
-{
-	u32 new4 = (u32)(~(((l4 >> 2) ^ (l4 >> 3)) & 1u) & 1u);
-	return (u8)((((u32)l4 << 1) | new4) & 0x0fu);
-}
-
-static u8 PokeyAudio_Poly5Step(u8 l5)
-{
-	u32 new5 = (u32)(~(((l5 >> 2) ^ (l5 >> 4)) & 1u) & 1u);
-	return (u8)((((u32)l5 << 1) | new5) & 0x1fu);
-}
-
-/* poly9: 9-bit LFSR (BIT0 ^ BIT5). */
-static u16 PokeyAudio_Poly9Step(u16 l9)
-{
-	u32 in9 = ((l9 >> 0) ^ (l9 >> 5)) & 1u;
-	return (u16)((((u32)l9 >> 1) | (in9 << 8)) & 0x1ffu);
-}
-
-/* poly17: POKEY-specific 17-bit polynomial. */
-static u32 PokeyAudio_Poly17Step(u32 l17)
-{
-	u32 in8 = ((l17 >> 8) ^ (l17 >> 13)) & 1u;
-	u32 in0 = l17 & 1u;
-	l17 >>= 1;
-	l17 = (l17 & 0xff7fu) | (in8 << 7);
-	l17 = (l17 & 0xffffu) | (in0 << 16);
-	return l17 & 0x1ffffu;
-}
-
-static void PokeyAudio_PolyStep(PokeyState_t *pPokey)
-{
-	pPokey->lfsr4 = PokeyAudio_Poly4Step(pPokey->lfsr4);
-	pPokey->lfsr5 = PokeyAudio_Poly5Step(pPokey->lfsr5);
-	pPokey->lfsr9 = PokeyAudio_Poly9Step(pPokey->lfsr9);
-	pPokey->lfsr17 = PokeyAudio_Poly17Step(pPokey->lfsr17);
-}
-
-/* Advance the polynomial counters by many machine cycles at once. An N-bit
-   counter repeats every 2^N - 1 steps (AHRM 5.5). */
-static void PokeyAudio_PolyAdvance(PokeyState_t *pPokey, u64 llCycles)
-{
-	u32 n;
-
-	for(n = (u32)(llCycles % 15u); n > 0; n--)
-	{
-		pPokey->lfsr4 = PokeyAudio_Poly4Step(pPokey->lfsr4);
-	}
-	for(n = (u32)(llCycles % 31u); n > 0; n--)
-	{
-		pPokey->lfsr5 = PokeyAudio_Poly5Step(pPokey->lfsr5);
-	}
-	for(n = (u32)(llCycles % 511u); n > 0; n--)
-	{
-		pPokey->lfsr9 = PokeyAudio_Poly9Step(pPokey->lfsr9);
-	}
-	for(n = (u32)(llCycles % 131071u); n > 0; n--)
-	{
-		pPokey->lfsr17 = PokeyAudio_Poly17Step(pPokey->lfsr17);
-	}
-}
-
-static u8 PokeyAudio_Poly17Bit(PokeyState_t *pPokey, u8 audctl)
-{
-	if(!pPokey)
-	{
-		return 0;
-	}
-	return (u8)(((audctl & 0x80) ? pPokey->lfsr9 : pPokey->lfsr17) & 1u);
-}
-
-static void PokeyAudio_ChannelClockOut(PokeyState_t *pPokey, PokeyAudioChannel_t *pCh, u8 audctl)
-{
-	/* AUDC bits:
-	   - bit4: volume only (forces DAC input high; bypasses noise control)
-	   - bits7..5: distortion selector (3 bits) */
-	u8 audc;
-	u8 dist;
-	u8 vol_only;
-	u8 poly5;
-
-	if(!pPokey || !pCh)
-	{
-		return;
-	}
-
-	audc = pCh->audc;
-	vol_only = (u8)((audc & 0x10) != 0);
-	if(vol_only)
-	{
-		pCh->output = 1;
-		return;
-	}
-
-	dist = (u8)((audc >> 5) & 0x07);
-
-	/* poly5 gates the flip-flop clock for distortions 0..3. */
-	if(dist <= 3)
-	{
-		poly5 = (u8)(pPokey->lfsr5 & 1u);
-		if(!poly5)
-		{
-			return;
-		}
-	}
-
-	switch(dist)
-	{
-	/* 0: 5-bit/17-bit poly noise (poly5 gated, latch poly17/9). */
-	/* 4: 17-bit poly noise (latch poly17/9). */
-	case 0:
-	case 4:
-		pCh->output = PokeyAudio_Poly17Bit(pPokey, audctl);
-		break;
-
-	/* 2: 5-bit/4-bit poly noise (poly5 gated, latch poly4). */
-	/* 6: 4-bit poly noise (latch poly4). */
-	case 2:
-	case 6:
-		pCh->output = (u8)(pPokey->lfsr4 & 1u);
-		break;
-
-	/* 1/3: square buzz (poly5 gated toggle). */
-	/* 5/7: pure tone (toggle). */
-	default:
-		pCh->output ^= 1u;
-		break;
-	}
-}
-
-static u8 PokeyAudio_ChannelTick(PokeyState_t *pPokey, PokeyAudioChannel_t *pCh, u8 audctl)
-{
-	u32 reload;
-
-	if(pCh->counter > 0)
-	{
-		pCh->counter--;
-	}
-
-	if(pCh->counter != 0)
-	{
-		return 0;
-	}
-
-	/* Divider reload: For 15/64kHz clocks N = AUDF + 1.
-	   For the ~1.77/1.79MHz clocks the hardware uses a modified formula:
-	   - 8-bit:  N = AUDF + 4
-	   - 16-bit: N = AUDF + 7 (handled in PokeyAudio_PairTick). */
-	reload = (u32)pCh->audf + 1u;
-	if(pCh == &pPokey->aChannels[0] && (audctl & 0x40))
-	{
-		reload = (u32)pCh->audf + 4u;
-	}
-	if(pCh == &pPokey->aChannels[2] && (audctl & 0x20))
-	{
-		reload = (u32)pCh->audf + 4u;
-	}
-	pCh->counter = reload ? reload : 1u;
-
-	PokeyAudio_ChannelClockOut(pPokey, pCh, audctl);
-	return 1;
-}
-
-static u8 PokeyAudio_PairTick(
-	PokeyState_t *pPokey,
-	PokeyAudioChannel_t *pChLow,
-	PokeyAudioChannel_t *pChHigh,
-	u8 audctl)
-{
-	u32 period = (((u32)pChHigh->audf) << 8) | (u32)pChLow->audf;
-	u32 reload;
-
-	if(pChHigh->counter > 0)
-	{
-		pChHigh->counter--;
-	}
-
-	if(pChHigh->counter != 0)
-	{
-		return 0;
-	}
-
-	reload = period + 1u;
-	if(pChLow == &pPokey->aChannels[0] && (audctl & 0x40))
-	{
-		reload = period + 7u;
-	}
-	if(pChLow == &pPokey->aChannels[2] && (audctl & 0x20))
-	{
-		reload = period + 7u;
-	}
-	pChHigh->counter = reload ? reload : 1u;
-
-	PokeyAudio_ChannelClockOut(pPokey, pChHigh, audctl);
-	return 1;
-}
-
-static void PokeyAudio_StepCpuCycle(
-	PokeyState_t *pPokey,
-	PokeyAudioChannel_t *pChannels,
-	u8 audctl)
-{
-	u8 pair12 = (u8)((audctl & 0x10) != 0);
-	u8 pair34 = (u8)((audctl & 0x08) != 0);
-	u8 pulse2 = 0;
-	u8 pulse3 = 0;
+	u32 lSum = 0;
 	u32 i;
-	/* Initialization mode (SKCTL bits 0-1 = 0) holds the polynomial counters
-	   and the 15/64 kHz clocks in reset; channels clocked at 1.79 MHz keep
-	   counting (AHRM 5.2). */
-	u8 init = (u8)((pPokey->skctl & 0x03) == 0);
-
-	/* Master clock tick: advance polynomial counters. */
-	if(!init)
-	{
-		PokeyAudio_PolyStep(pPokey);
-	}
-
-	if(pair12)
-	{
-		if(pChannels[0].clk_div_cycles == 1)
-		{
-			(void)PokeyAudio_PairTick(pPokey, &pChannels[0], &pChannels[1], audctl);
-		}
-		else if(!init)
-		{
-			pChannels[0].clk_acc_cycles++;
-			if(pChannels[0].clk_acc_cycles >= pChannels[0].clk_div_cycles)
-			{
-				pChannels[0].clk_acc_cycles -= pChannels[0].clk_div_cycles;
-				(void)PokeyAudio_PairTick(pPokey, &pChannels[0], &pChannels[1], audctl);
-			}
-		}
-	}
-	else
-	{
-		for(i = 0; i < 2; i++)
-		{
-			if(pChannels[i].clk_div_cycles == 1)
-			{
-				(void)PokeyAudio_ChannelTick(pPokey, &pChannels[i], audctl);
-				continue;
-			}
-			if(init)
-			{
-				continue;
-			}
-
-			pChannels[i].clk_acc_cycles++;
-			if(pChannels[i].clk_acc_cycles >= pChannels[i].clk_div_cycles)
-			{
-				pChannels[i].clk_acc_cycles -= pChannels[i].clk_div_cycles;
-				(void)PokeyAudio_ChannelTick(pPokey, &pChannels[i], audctl);
-			}
-		}
-	}
-
-	if(pair34)
-	{
-		/* In 16-bit pair mode ch3 is a prescaler; only ch4 (chHigh) independently
-		   underflows.  pulse2 (ch3 clock used for HP filter on ch1) stays 0. */
-		if(pChannels[2].clk_div_cycles == 1)
-		{
-			pulse3 = PokeyAudio_PairTick(pPokey, &pChannels[2], &pChannels[3], audctl);
-		}
-		else if(!init)
-		{
-			pChannels[2].clk_acc_cycles++;
-			if(pChannels[2].clk_acc_cycles >= pChannels[2].clk_div_cycles)
-			{
-				pChannels[2].clk_acc_cycles -= pChannels[2].clk_div_cycles;
-				pulse3 = PokeyAudio_PairTick(pPokey, &pChannels[2], &pChannels[3], audctl);
-			}
-		}
-	}
-	else
-	{
-		for(i = 2; i < 4; i++)
-		{
-			if(pChannels[i].clk_div_cycles == 1)
-			{
-				u8 pulse = PokeyAudio_ChannelTick(pPokey, &pChannels[i], audctl);
-				if(i == 2)
-				{
-					pulse2 = pulse;
-				}
-				else
-					pulse3 = pulse;
-				continue;
-			}
-			if(init)
-			{
-				continue;
-			}
-
-			pChannels[i].clk_acc_cycles++;
-			if(pChannels[i].clk_acc_cycles >= pChannels[i].clk_div_cycles)
-			{
-				pChannels[i].clk_acc_cycles -= pChannels[i].clk_div_cycles;
-				{
-					u8 pulse = PokeyAudio_ChannelTick(pPokey, &pChannels[i], audctl);
-					if(i == 2)
-					{
-						pulse2 = pulse;
-					}
-					else
-						pulse3 = pulse;
-				}
-			}
-		}
-	}
-
-	/* Update high-pass latches after divider pulses of ch3/ch4. */
-	if(pulse2 && (audctl & 0x04))
-	{
-		pPokey->hp1_latch = pChannels[0].output;
-	}
-	if(pulse3 && (audctl & 0x02))
-	{
-		pPokey->hp2_latch = pChannels[1].output;
-	}
-}
-
-/* Normalize unipolar mixer output (0..28000), apply 0.75 gain, DC block, and
-   scale to int16. Max-vol-all-ch soft-clipped ~= 26000, so 28000 headroom. */
-static int16_t PokeyAudio_FinalizeSample(PokeyState_t *pPokey, int32_t raw)
-{
-	float sample = (float)raw * (0.75f / 28000.0f);
-	float out = sample - pPokey->dc_block_x1 + pPokey->dc_block_r * pPokey->dc_block_y1;
-	pPokey->dc_block_x1 = sample;
-	pPokey->dc_block_y1 = out;
-	out *= 32767.0f;
-	if(out > 32767.0f)
-	{
-		out = 32767.0f;
-	}
-	else if(out < -32768.0f)
-	{
-		out = -32768.0f;
-	}
-	return (int16_t)out;
-}
-
-static int32_t PokeyAudio_MixCycleLevel(PokeyState_t *pPokey, PokeyAudioChannel_t *pChannels, u8 audctl)
-{
-	u32 i;
-	int32_t sum = 0;
-	u8 pair12 = (u8)((audctl & 0x10) != 0);
-	u8 pair34 = (u8)((audctl & 0x08) != 0);
-	u8 two_tone = (u8)((pPokey->skctl & 0x08) != 0);
-
-	if(!pPokey)
-	{
-		return 0;
-	}
 
 	for(i = 0; i < 4; i++)
 	{
-		if(i == 0 && pair12)
+		u8 cAudc = SRAM[IO_AUDC1_POT1 + 2 * i];
+		u8 bOutput = pPokey->aChannels[i].output;
+
+		/* The high-pass flip-flop is 1 while its filter is off, which
+		   inverts channels 1 and 2 (AHRM 5.3). */
+		if(i < 2)
 		{
-			continue;
+			bOutput ^= pPokey->aHighPass[i];
 		}
-		if(i == 2 && pair34)
+		if(bOutput || (cAudc & 0x10))
 		{
-			continue;
+			lSum += m_aChannelLevel[cAudc & 0x0f];
 		}
-
-		u8 audc = pChannels[i].audc;
-		u8 vol = (u8)(audc & 0x0f);
-		u8 vol_only = (u8)((audc & 0x10) != 0);
-		u8 bit;
-
-		if(vol == 0)
-		{
-			continue;
-		}
-
-		/* Unipolar volume gate: 0 -> silence, 1 -> full channel volume. */
-		bit = vol_only ? 1u : (u8)(pChannels[i].output & 1u);
-
-		/* Two-tone mode (SKCTL bit 3): ch1 output ANDed with ch2 flip-flop. */
-		if(i == 0 && two_tone)
-		{
-			bit &= (u8)(pChannels[1].output & 1u);
-		}
-
-		/* Optional POKEY digital high-pass filters (bypassed in volume-only mode). */
-		if(!vol_only)
-		{
-			if(i == 0 && (audctl & 0x04))
-			{
-				bit ^= (u8)(pPokey->hp1_latch & 1u);
-			}
-			if(i == 1 && (audctl & 0x02))
-			{
-				bit ^= (u8)(pPokey->hp2_latch & 1u);
-			}
-		}
-
-		sum += g_pokey_chan_level[vol] * (int32_t)bit;
 	}
 
-	return g_pokey_mix_output[sum];
+	return m_aMixOutput[lSum];
 }
 
-static PokeyState_t *Pokey_GetState(_6502_Context_t *pContext)
+static void PokeyAudio_EmitSample(PokeyState_t *pPokey, double pokey, double speaker)
 {
-	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+	double signal;
 
-	if(!pIoData)
+	/* The first amplifier stage couples POKEY with a time constant of 2.6 ms,
+	   the second one POKEY and the speaker line with 24.7 ms, and that one
+	   clips its input (AHRM E.3-E.5). */
+	pPokey->stage1_level += (pokey - pPokey->stage1_level) * pPokey->stage1_rate;
+	signal = pokey - pPokey->stage1_level + speaker;
+	pPokey->stage2_level += (signal - pPokey->stage2_level) * pPokey->stage2_rate;
+	signal -= pPokey->stage2_level;
+	signal = signal < -0.5 ? -0.5 : signal > 0.65 ? 0.65 : signal;
+
+	pPokey->aSamples[pPokey->sample_count++] = (int16_t)(signal * OUTPUT_GAIN * 32767.0);
+	if(pPokey->sample_count == sizeof(pPokey->aSamples) / sizeof(pPokey->aSamples[0]))
 	{
-		return NULL;
+		PokeyAudio_RingWrite(pPokey, pPokey->aSamples, pPokey->sample_count);
+		pPokey->sample_count = 0;
 	}
-
-	return (PokeyState_t *)pIoData->pPokey;
 }
 
-/* Timer periods follow AHRM 5.3: AUDF = N is a divisor of N + 1, so $00 is
-   the shortest period. A 1.79 MHz timer takes N + 4 cycles (N + 7 linked);
-   a 15/64 kHz timer takes N + 1 clock ticks, with N = AUDF(low) +
-   256 * AUDF(high) for a linked pair. */
-u64 Pokey_TimerPeriodCpuCycles(_6502_Context_t *pContext, u8 timer)
+/* Everything that shapes the output is constant up to llCycle. */
+static void PokeyAudio_Render(_6502_Context_t *pContext, PokeyState_t *pPokey, u64 llCycle)
 {
-	u8 audctl;
-	u8 linked;
-	u8 fast;
-	u64 n;
+	double cycles = (double)(llCycle - pPokey->last_cycle);
+	double pokey;
+	double speaker;
 
-	if(!pContext)
+	pPokey->last_cycle = llCycle;
+	if(!pPokey->audio_opened || !pPokey->ring)
 	{
-		return 0;
+		return;
 	}
 
-	audctl = SRAM[IO_AUDCTL_ALLPOT];
+	pokey = PokeyAudio_Level(pContext, pPokey);
+	speaker = (SRAM[IO_CONSOL] & 0x08) ? 0.0 : SPEAKER_LEVEL;
 
-	switch(timer)
+	while(pPokey->sample_cycles + cycles >= pPokey->cycles_per_sample)
 	{
-	case 1:
-		/* In 16-bit mode (ch1+ch2), timer1 has no independent divider output. */
-		if(audctl & 0x10)
-		{
-			return 0;
-		}
-		linked = 0;
-		fast = (u8)((audctl & 0x40) != 0);
-		n = SRAM[IO_AUDF1_POT0];
-		break;
+		double part = pPokey->cycles_per_sample - pPokey->sample_cycles;
 
-	case 2:
-		linked = (u8)((audctl & 0x10) != 0);
-		fast = (u8)(linked && (audctl & 0x40));
-		n = linked ? (((u64)SRAM[IO_AUDF2_POT2] << 8) | SRAM[IO_AUDF1_POT0]) : SRAM[IO_AUDF2_POT2];
-		break;
-
-	case 4:
-		linked = (u8)((audctl & 0x08) != 0);
-		fast = (u8)(linked && (audctl & 0x20));
-		n = linked ? (((u64)SRAM[IO_AUDF4_POT6] << 8) | SRAM[IO_AUDF3_POT4]) : SRAM[IO_AUDF4_POT6];
-		break;
-
-	default:
-		return 0;
+		PokeyAudio_EmitSample(pPokey,
+							  (pPokey->sample_pokey + pokey * part) / pPokey->cycles_per_sample,
+							  (pPokey->sample_speaker + speaker * part) / pPokey->cycles_per_sample);
+		cycles -= part;
+		pPokey->sample_cycles = 0.0;
+		pPokey->sample_pokey = 0.0;
+		pPokey->sample_speaker = 0.0;
 	}
 
-	if(fast)
-	{
-		return n + (linked ? 7ull : 4ull);
-	}
-
-	/* Initialization mode stops the 15/64 kHz clocks (AHRM 5.2). */
-	if((SRAM[IO_SKCTL_SKSTAT] & 0x03) == 0)
-	{
-		return 0;
-	}
-
-	return (n + 1ull) * ((audctl & 0x01) ? (u64)CYCLES_PER_LINE : 28ull);
+	pPokey->sample_cycles += cycles;
+	pPokey->sample_pokey += pokey * cycles;
+	pPokey->sample_speaker += speaker * cycles;
 }
 
-/* POKEY counters always run (AHRM 5.3), but a timer whose period was 0 when
-   STIMER was written (AUDF=0, a linked low channel or initialization mode) is
-   parked at CYCLE_NEVER. Start such timers once AUDF, AUDCTL or SKCTL gives
-   them a period, without touching the phase of timers that are running. */
-static void Pokey_ArmInactiveTimers(_6502_Context_t *pContext)
+static void PokeyAudio_SetSampleRate(_6502_Context_t *pContext, PokeyState_t *pPokey)
 {
-	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
-	u64 llNow = PokeyMasterReferenceCycle(pContext);
-	u64 period;
-	int bChanged = 0;
-
-	period = Pokey_TimerPeriodCpuCycles(pContext, 1);
-	if(pIoData->llTimer1Cycle == CYCLE_NEVER && period)
-	{
-		pIoData->llTimer1Cycle = llNow + period;
-		bChanged = 1;
-	}
-
-	period = Pokey_TimerPeriodCpuCycles(pContext, 2);
-	if(pIoData->llTimer2Cycle == CYCLE_NEVER && period)
-	{
-		pIoData->llTimer2Cycle = llNow + period;
-		bChanged = 1;
-	}
-
-	period = Pokey_TimerPeriodCpuCycles(pContext, 4);
-	if(pIoData->llTimer4Cycle == CYCLE_NEVER && period)
-	{
-		pIoData->llTimer4Cycle = llNow + period;
-		bChanged = 1;
-	}
-
-	if(bChanged)
-	{
-		AtariIoCycleTimedEventUpdate(pContext);
-	}
+	pPokey->cycles_per_sample_base = (double)Pokey_CpuHz(pContext) / pPokey->sample_rate_hz;
+	pPokey->cycles_per_sample = pPokey->cycles_per_sample_base;
+	pPokey->stage1_rate = 1.0 - exp(-1.0 / (0.0026 * pPokey->sample_rate_hz));
+	pPokey->stage2_rate = 1.0 - exp(-1.0 / (0.0247 * pPokey->sample_rate_hz));
 }
 
 void Pokey_Init(_6502_Context_t *pContext)
@@ -850,26 +734,21 @@ void Pokey_Init(_6502_Context_t *pContext)
 		return;
 	}
 	memset(pPokey, 0, sizeof(PokeyState_t));
+	Pokey_InitRandomTables();
 	PokeyAudio_InitMixTable();
 
 	/* Prefer 48kHz to avoid common host-side resampling. */
 	pPokey->sample_rate_hz = 48000;
-	pPokey->cpu_hz = Pokey_CpuHz(pContext);
-	pPokey->cycles_per_sample_fp =
-		(((u64)pPokey->cpu_hz) << 32) / (u64)pPokey->sample_rate_hz;
-	pPokey->cycles_per_sample_fp_base = pPokey->cycles_per_sample_fp;
-	pPokey->last_cycle = pContext->llCycleCounter;
-	pPokey->sample_phase_fp = 0;
+	PokeyAudio_SetSampleRate(pContext, pPokey);
 
-	pPokey->lfsr17 = 0x1ffffu;
-	pPokey->lfsr9 = 0x01ffu;
-	pPokey->lfsr5 = 0x00u;
-	pPokey->lfsr4 = 0x00u;
-	pPokey->hp1_latch = 0;
-	pPokey->hp2_latch = 0;
-	pPokey->dc_block_r = (float)exp(-2.0 * 3.14159265358979 * 20.0 / (double)pPokey->sample_rate_hz);
-	pPokey->dc_block_x1 = 0.0f;
-	pPokey->dc_block_y1 = 0.0f;
+	pPokey->last_cycle = AtariIoCurrentCycle(pContext);
+	pPokey->clock_start = CYCLE_NEVER;
+	pPokey->aHighPass[0] = pPokey->aHighPass[1] = 1;
+	for(i = 0; i < 4; i++)
+	{
+		Pokey_ReloadTimer(pContext, pPokey, i, pPokey->last_cycle);
+	}
+
 	/* Ring buffer to absorb timing variations between emulation and audio output. */
 	pPokey->ring_size = 8192;
 	pPokey->ring_mask = ((pPokey->ring_size & (pPokey->ring_size - 1u)) == 0) ? (pPokey->ring_size - 1u) : 0;
@@ -886,24 +765,11 @@ void Pokey_Init(_6502_Context_t *pContext)
 	/* Default target: 1/4 ring for low latency. This gets refined after SDL_OpenAudio. */
 	pPokey->target_buffer_samples = PokeyAudio_ClampU32(pPokey->ring_size / 4u, 256u, (pPokey->ring_size > 0) ? (pPokey->ring_size - 1u) : 0u);
 
-	pPokey->audctl = SRAM[IO_AUDCTL_ALLPOT];
-	pPokey->skctl = SRAM[IO_SKCTL_SKSTAT];
-	for(i = 0; i < 4; i++)
-	{
-		pPokey->aChannels[i].audf = 0;
-		pPokey->aChannels[i].audc = 0;
-		pPokey->aChannels[i].counter = 1;
-		pPokey->aChannels[i].output = 0;
-		pPokey->aChannels[i].clk_div_cycles = 28;
-		pPokey->aChannels[i].clk_acc_cycles = 0;
-	}
-	PokeyAudio_RecomputeClocks(pPokey->aChannels, pPokey->audctl);
-
 	for(i = 0; i < 8; i++)
 	{
 		pIoData->aPotValues[i] = 229;
 	}
-	pIoData->llPotScanLastCycle = pContext->llCycleCounter;
+	pIoData->llPotScanLastCycle = AtariIoCurrentCycle(pContext);
 	pIoData->llPotScanTerminalCycle = CYCLE_NEVER;
 	pIoData->cPotScanCounter = 0;
 
@@ -943,10 +809,7 @@ void Pokey_Init(_6502_Context_t *pContext)
 	pPokey->have = want;
 
 	pPokey->sample_rate_hz = (u32)pPokey->have.freq;
-	pPokey->cycles_per_sample_fp =
-		(((u64)pPokey->cpu_hz) << 32) / (u64)pPokey->sample_rate_hz;
-	pPokey->cycles_per_sample_fp_base = pPokey->cycles_per_sample_fp;
-	pPokey->sample_phase_fp = 0;
+	PokeyAudio_SetSampleRate(pContext, pPokey);
 
 	/* Prefer ~2 SDL device buffers as the steady-state fill (keeps playback smooth without huge latency). */
 	if(pPokey->have.samples > 0)
@@ -999,199 +862,40 @@ void Pokey_Close(_6502_Context_t *pContext)
 	pIoData->pPokey = NULL;
 }
 
-void Pokey_Sync(_6502_Context_t *pContext, u64 llCycleCounter)
+/* Bring the timers and the audio output up to llCycle. Call it before a
+   register write changes what they do from there on. */
+void Pokey_Sync(_6502_Context_t *pContext, u64 llCycle)
 {
-	PokeyState_t *pPokey;
-	int16_t tmp[512];
-	u32 tmpCount = 0;
+	PokeyState_t *pPokey = Pokey_GetState(pContext);
 
-	u64 cur;
-
-	pPokey = Pokey_GetState(pContext);
-	if(!pPokey || llCycleCounter <= pPokey->last_cycle)
+	if(!pPokey || llCycle <= pPokey->last_cycle)
 	{
 		return;
 	}
 
-	/* Read latest control regs; callers sync before writes for cycle correctness. */
+	for(;;)
 	{
-		u8 skctl = SRAM[IO_SKCTL_SKSTAT];
-		if(pPokey->skctl != skctl)
+		u32 lNext = 0;
+		u32 i;
+
+		for(i = 1; i < 4; i++)
 		{
-			u32 i;
-			pPokey->skctl = skctl;
-			if((skctl & 0x03) == 0)
+			if(pPokey->aChannels[i].fire < pPokey->aChannels[lNext].fire)
 			{
-				/* Hold RNG/audio in reset: restart polynomials and prescalers. */
-				pPokey->lfsr17 = 0x1ffffu;
-				pPokey->lfsr9 = 0x01ffu;
-				pPokey->lfsr5 = 0x00u;
-				pPokey->lfsr4 = 0x00u;
-				for(i = 0; i < 4; i++)
-				{
-					pPokey->aChannels[i].clk_acc_cycles = 0;
-				}
-				pPokey->hp1_latch = 0;
-				pPokey->hp2_latch = 0;
+				lNext = i;
 			}
 		}
+		if(pPokey->aChannels[lNext].fire > llCycle)
+		{
+			break;
+		}
+
+		PokeyAudio_Render(pContext, pPokey, pPokey->aChannels[lNext].fire);
+		Pokey_FireTimer(pContext, pPokey, lNext, pPokey->aChannels[lNext].fire);
 	}
 
-	/* Without audio output only the polynomial counters are observable,
-	   through RANDOM; they shift every machine cycle (AHRM 5.5). */
-	if(!pPokey->audio_opened || !pPokey->ring)
-	{
-		if(pPokey->skctl & 0x03)
-		{
-			PokeyAudio_PolyAdvance(pPokey, llCycleCounter - pPokey->last_cycle);
-		}
-		pPokey->last_cycle = llCycleCounter;
-		return;
-	}
-
-	if(pPokey->audctl != SRAM[IO_AUDCTL_ALLPOT])
-	{
-		pPokey->audctl = SRAM[IO_AUDCTL_ALLPOT];
-		PokeyAudio_RecomputeClocks(pPokey->aChannels, pPokey->audctl);
-	}
-	pPokey->aChannels[0].audf = SRAM[IO_AUDF1_POT0];
-	pPokey->aChannels[0].audc = SRAM[IO_AUDC1_POT1];
-	pPokey->aChannels[1].audf = SRAM[IO_AUDF2_POT2];
-	pPokey->aChannels[1].audc = SRAM[IO_AUDC2_POT3];
-	pPokey->aChannels[2].audf = SRAM[IO_AUDF3_POT4];
-	pPokey->aChannels[2].audc = SRAM[IO_AUDC3_POT5];
-	pPokey->aChannels[3].audf = SRAM[IO_AUDF4_POT6];
-	pPokey->aChannels[3].audc = SRAM[IO_AUDC4_POT7];
-
-	{
-		u64 adjusted_cps;
-		u32 fill_level;
-		int32_t fill_delta;
-		u32 target;
-
-		/* Dynamic rate adjustment: speed up sample generation when buffer is low,
-		   slow down when buffer is filling up. This keeps audio in sync. */
-		if(pPokey->audio_opened)
-		{
-			SDL_LockAudio();
-		}
-		fill_level = pPokey->ring_count;
-		if(pPokey->audio_opened)
-		{
-			SDL_UnlockAudio();
-		}
-
-		target = pPokey->target_buffer_samples;
-		if(target == 0)
-		{
-			target = 1;
-		}
-
-		fill_delta = (int32_t)fill_level - (int32_t)target;
-
-		/* Clamp control error so we never apply a runaway correction. */
-		if(fill_delta > (int32_t)target)
-		{
-			fill_delta = (int32_t)target;
-		}
-		else if(fill_delta < -(int32_t)target)
-		{
-			fill_delta = -(int32_t)target;
-		}
-
-		/* Adjust by up to +/- 2% based on buffer fill level.
-		   Positive fill_delta means buffer is fuller than target -> slow down (increase cycles_per_sample).
-		   Negative fill_delta means buffer is emptier -> speed up (decrease cycles_per_sample). */
-		{
-			int64_t base = (int64_t)pPokey->cycles_per_sample_fp_base;
-			int64_t max_adjust = base / 50; /* 2% */
-			int64_t adjustment = ((int64_t)fill_delta * max_adjust) / (int64_t)target;
-			int64_t adjusted = base + adjustment;
-
-			if(adjusted < (base - max_adjust))
-			{
-				adjusted = base - max_adjust;
-			}
-			else if(adjusted > (base + max_adjust))
-			{
-				adjusted = base + max_adjust;
-			}
-			if(adjusted < 1)
-			{
-				adjusted = 1;
-			}
-
-			adjusted_cps = (u64)adjusted;
-		}
-
-		cur = pPokey->last_cycle;
-
-		while(cur < llCycleCounter)
-		{
-			int32_t level = PokeyAudio_MixCycleLevel(pPokey, pPokey->aChannels, pPokey->audctl);
-			u64 cycles_needed_fp;
-			u64 batch_fp = (1ull << 32);
-
-			/* adjusted_cps can decrease between sync calls due adaptive rate control.
-			   Keep phase/accum consistent so subtraction below cannot underflow. */
-			if(pPokey->sample_phase_fp >= adjusted_cps)
-			{
-				int64_t avg_level = 0;
-				if(pPokey->sample_phase_fp != 0)
-				{
-					avg_level = pPokey->sample_accum / (int64_t)pPokey->sample_phase_fp;
-				}
-				pPokey->sample_accum = avg_level * (int64_t)adjusted_cps;
-				pPokey->sample_phase_fp = adjusted_cps;
-			}
-
-			cycles_needed_fp = adjusted_cps - pPokey->sample_phase_fp;
-
-			if(batch_fp < cycles_needed_fp)
-			{
-				pPokey->sample_accum += (int64_t)level * (int64_t)batch_fp;
-				pPokey->sample_phase_fp += batch_fp;
-			}
-			else
-			{
-				pPokey->sample_accum += (int64_t)level * (int64_t)cycles_needed_fp;
-				tmp[tmpCount++] = PokeyAudio_FinalizeSample(pPokey,
-															(int32_t)(pPokey->sample_accum / (int64_t)adjusted_cps));
-
-				if(tmpCount == (sizeof(tmp) / sizeof(tmp[0])))
-				{
-					PokeyAudio_RingWrite(pPokey, tmp, tmpCount);
-					tmpCount = 0;
-				}
-
-				batch_fp -= cycles_needed_fp;
-				while(batch_fp >= adjusted_cps)
-				{
-					tmp[tmpCount++] = PokeyAudio_FinalizeSample(pPokey, level);
-
-					if(tmpCount == (sizeof(tmp) / sizeof(tmp[0])))
-					{
-						PokeyAudio_RingWrite(pPokey, tmp, tmpCount);
-						tmpCount = 0;
-					}
-					batch_fp -= adjusted_cps;
-				}
-
-				pPokey->sample_accum = (int64_t)level * (int64_t)batch_fp;
-				pPokey->sample_phase_fp = batch_fp;
-			}
-
-			PokeyAudio_StepCpuCycle(pPokey, pPokey->aChannels, pPokey->audctl);
-			cur++;
-		}
-
-		if(tmpCount)
-		{
-			PokeyAudio_RingWrite(pPokey, tmp, tmpCount);
-		}
-	}
-
-	pPokey->last_cycle = llCycleCounter;
+	PokeyAudio_Render(pContext, pPokey, llCycle);
+	Pokey_UpdateTimerEvent(pContext, pPokey);
 }
 
 int Pokey_ShouldThrottle(_6502_Context_t *pContext)
@@ -1350,19 +1054,19 @@ static void Pokey_PotFinishScan(_6502_Context_t *pContext)
 	RAM[IO_AUDCTL_ALLPOT] = 0x00;
 }
 
-static void Pokey_PotPrepareSkctlWrite(_6502_Context_t *pContext)
+/* The slow scan counts on the 15 kHz clock, 81 + 114n cycles after
+   initialization mode ended; the fast scan counts every cycle (AHRM 5.9). Set
+   the cycle to count from when a scan starts or SKCTL changes. */
+static void Pokey_PotAlignScan(_6502_Context_t *pContext)
 {
 	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+	PokeyState_t *pPokey = Pokey_GetState(pContext);
+	u64 llNow = AtariIoCurrentCycle(pContext);
 
-	if(!pIoData || !pIoData->cPotScanActive)
+	pIoData->llPotScanLastCycle = llNow;
+	if(pPokey && pPokey->clock_start != CYCLE_NEVER && !Pokey_PotScanFastEnabled(pContext))
 	{
-		return;
-	}
-
-	Pokey_PotUpdate(pContext);
-	if(pIoData->cPotScanActive)
-	{
-		pIoData->llPotScanLastCycle = pContext->llCycleCounter;
+		pIoData->llPotScanLastCycle = Pokey_NextClockPulse(pPokey, CYCLES_PER_LINE, llNow - 2) + 3 - CYCLES_PER_LINE;
 	}
 }
 
@@ -1377,7 +1081,7 @@ void Pokey_PotStartScan(_6502_Context_t *pContext)
 	}
 
 	pIoData->cPotScanActive = 1;
-	pIoData->llPotScanLastCycle = pContext->llCycleCounter;
+	Pokey_PotAlignScan(pContext);
 	pIoData->llPotScanTerminalCycle = CYCLE_NEVER;
 	pIoData->cPotScanCounter = 0;
 	memset(pIoData->aPotLatched, 0, sizeof(pIoData->aPotLatched));
@@ -1399,12 +1103,7 @@ void Pokey_PotUpdate(_6502_Context_t *pContext)
 		return;
 	}
 
-	llNow = pContext->llCycleCounter;
-	if(llNow < pIoData->llPotScanLastCycle)
-	{
-		pIoData->llPotScanLastCycle = llNow;
-	}
-
+	llNow = AtariIoCurrentCycle(pContext);
 	if(pIoData->llPotScanTerminalCycle == CYCLE_NEVER)
 	{
 		u64 llStepCycles = Pokey_PotScanStepCycles(pContext);
@@ -1443,24 +1142,17 @@ void Pokey_PotUpdate(_6502_Context_t *pContext)
 	}
 }
 
-/* $D200 AUDF1/POT0 */
-u8 *Pokey_AUDF1_POT0(_6502_Context_t *pContext, u8 *pValue)
+/* AUDF and AUDC writes only have to reach the timers and the audio output in
+   time; both read the registers from the shadow memory. */
+static u8 *Pokey_AudioRegister(_6502_Context_t *pContext, u8 *pValue, u16 sAddress)
 {
 	if(pValue)
 	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDF1_POT0] = *pValue;
-		{
-			PokeyState_t *pPokey = Pokey_GetState(pContext);
-			if(pPokey)
-			{
-				pPokey->aChannels[0].audf = *pValue;
-			}
-		}
-		Pokey_ArmInactiveTimers(pContext);
+		Pokey_Sync(pContext, AtariIoCurrentCycle(pContext));
+		SRAM[sAddress] = *pValue;
 #ifdef VERBOSE_REGISTER
 		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDF1: %02X\n", *pValue);
+		printf(" %s%u: %02X\n", (sAddress & 1) ? "AUDC" : "AUDF", ((sAddress & 7) >> 1) + 1, *pValue);
 #endif
 	}
 	else
@@ -1468,171 +1160,55 @@ u8 *Pokey_AUDF1_POT0(_6502_Context_t *pContext, u8 *pValue)
 		Pokey_PotUpdate(pContext);
 	}
 
-	return &RAM[IO_AUDF1_POT0];
+	return &RAM[sAddress];
+}
+
+/* $D200 AUDF1/POT0 */
+u8 *Pokey_AUDF1_POT0(_6502_Context_t *pContext, u8 *pValue)
+{
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDF1_POT0);
 }
 
 /* $D201 AUDC1/POT1 */
 u8 *Pokey_AUDC1_POT1(_6502_Context_t *pContext, u8 *pValue)
 {
-	if(pValue)
-	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDC1_POT1] = *pValue;
-#ifdef VERBOSE_REGISTER
-		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDC1: %02X\n", *pValue);
-#endif
-	}
-	else
-	{
-		Pokey_PotUpdate(pContext);
-	}
-
-	return &RAM[IO_AUDC1_POT1];
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDC1_POT1);
 }
 
 /* $D202 AUDF2/POT2 */
 u8 *Pokey_AUDF2_POT2(_6502_Context_t *pContext, u8 *pValue)
 {
-	if(pValue)
-	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDF2_POT2] = *pValue;
-		{
-			PokeyState_t *pPokey = Pokey_GetState(pContext);
-			if(pPokey)
-			{
-				pPokey->aChannels[1].audf = *pValue;
-			}
-		}
-		Pokey_ArmInactiveTimers(pContext);
-#ifdef VERBOSE_REGISTER
-		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDF2: %02X\n", *pValue);
-#endif
-	}
-	else
-	{
-		Pokey_PotUpdate(pContext);
-	}
-
-	return &RAM[IO_AUDF2_POT2];
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDF2_POT2);
 }
 
 /* $D203 AUDC2/POT3 */
 u8 *Pokey_AUDC2_POT3(_6502_Context_t *pContext, u8 *pValue)
 {
-	if(pValue)
-	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDC2_POT3] = *pValue;
-#ifdef VERBOSE_REGISTER
-		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDC2: %02X\n", *pValue);
-#endif
-	}
-	else
-	{
-		Pokey_PotUpdate(pContext);
-	}
-
-	return &RAM[IO_AUDC2_POT3];
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDC2_POT3);
 }
 
 /* $D204 AUDF3/POT4 */
 u8 *Pokey_AUDF3_POT4(_6502_Context_t *pContext, u8 *pValue)
 {
-	if(pValue)
-	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDF3_POT4] = *pValue;
-		{
-			PokeyState_t *pPokey = Pokey_GetState(pContext);
-			if(pPokey)
-			{
-				pPokey->aChannels[2].audf = *pValue;
-			}
-		}
-		Pokey_ArmInactiveTimers(pContext);
-#ifdef VERBOSE_REGISTER
-		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDF3: %02X\n", *pValue);
-#endif
-	}
-	else
-	{
-		Pokey_PotUpdate(pContext);
-	}
-
-	return &RAM[IO_AUDF3_POT4];
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDF3_POT4);
 }
 
 /* $D205 AUDC3/POT5 */
 u8 *Pokey_AUDC3_POT5(_6502_Context_t *pContext, u8 *pValue)
 {
-	if(pValue)
-	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDC3_POT5] = *pValue;
-#ifdef VERBOSE_REGISTER
-		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDC3: %02X\n", *pValue);
-#endif
-	}
-	else
-	{
-		Pokey_PotUpdate(pContext);
-	}
-
-	return &RAM[IO_AUDC3_POT5];
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDC3_POT5);
 }
 
 /* $D206 AUDF4/POT6 */
 u8 *Pokey_AUDF4_POT6(_6502_Context_t *pContext, u8 *pValue)
 {
-	if(pValue)
-	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDF4_POT6] = *pValue;
-		{
-			PokeyState_t *pPokey = Pokey_GetState(pContext);
-			if(pPokey)
-			{
-				pPokey->aChannels[3].audf = *pValue;
-			}
-		}
-		Pokey_ArmInactiveTimers(pContext);
-#ifdef VERBOSE_REGISTER
-		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDF4: %02X\n", *pValue);
-#endif
-	}
-	else
-	{
-		Pokey_PotUpdate(pContext);
-	}
-
-	return &RAM[IO_AUDF4_POT6];
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDF4_POT6);
 }
 
 /* $D207 AUDC4/POT7 */
 u8 *Pokey_AUDC4_POT7(_6502_Context_t *pContext, u8 *pValue)
 {
-	if(pValue)
-	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDC4_POT7] = *pValue;
-#ifdef VERBOSE_REGISTER
-		printf("             [%16llu]", pContext->llCycleCounter);
-		printf(" AUDC4: %02X\n", *pValue);
-#endif
-	}
-	else
-	{
-		Pokey_PotUpdate(pContext);
-	}
-
-	return &RAM[IO_AUDC4_POT7];
+	return Pokey_AudioRegister(pContext, pValue, IO_AUDC4_POT7);
 }
 
 /* $D208 AUDCTL/ALLPOT */
@@ -1640,17 +1216,29 @@ u8 *Pokey_AUDCTL_ALLPOT(_6502_Context_t *pContext, u8 *pValue)
 {
 	if(pValue)
 	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		SRAM[IO_AUDCTL_ALLPOT] = *pValue;
+		PokeyState_t *pPokey = Pokey_GetState(pContext);
+		u64 llNow = AtariIoCurrentCycle(pContext);
+
+		Pokey_Sync(pContext, llNow);
+		if(pPokey)
 		{
-			PokeyState_t *pPokey = Pokey_GetState(pContext);
-			if(pPokey)
-			{
-				pPokey->audctl = *pValue;
-				PokeyAudio_RecomputeClocks(pPokey->aChannels, pPokey->audctl);
-			}
+			Pokey_StopTimers(pContext, pPokey, llNow);
 		}
-		Pokey_ArmInactiveTimers(pContext);
+		SRAM[IO_AUDCTL_ALLPOT] = *pValue;
+		if(pPokey)
+		{
+			/* A disabled high-pass filter holds its flip-flop at 1. */
+			if(!(*pValue & 0x04))
+			{
+				pPokey->aHighPass[0] = 1;
+			}
+			if(!(*pValue & 0x02))
+			{
+				pPokey->aHighPass[1] = 1;
+			}
+			Pokey_RestartTimers(pContext, pPokey, llNow);
+			Pokey_UpdateTimerEvent(pContext, pPokey);
+		}
 #ifdef VERBOSE_REGISTER
 		printf("             [%16llu]", pContext->llCycleCounter);
 		printf(" AUDCTL: %02X\n", *pValue);
@@ -1669,63 +1257,28 @@ u8 *Pokey_STIMER_KBCODE(_6502_Context_t *pContext, u8 *pValue)
 {
 	if(pValue)
 	{
-		IoData_t *pIoData = (IoData_t *)pContext->pIoData;
-		u64 llNow;
-		u64 period;
+		PokeyState_t *pPokey = Pokey_GetState(pContext);
+		u64 llNow = AtariIoCurrentCycle(pContext);
+		u32 i;
 
-		Pokey_Sync(pContext, pContext->llCycleCounter);
+		Pokey_Sync(pContext, llNow);
 		SRAM[IO_STIMER_KBCODE] = *pValue;
 #ifdef VERBOSE_REGISTER
 		printf("             [%16llu]", pContext->llCycleCounter);
 		printf(" STIMER: %02X\n", *pValue);
 #endif
 
-		/* STIMER resets all audio channel dividers to their AUDF values. */
+		/* All timers reload without firing and the output flip-flops go to 1.
+		   The 15 and 64 kHz clocks keep their phase (AHRM 5.3). */
+		if(pPokey)
 		{
-			PokeyState_t *pPokey = Pokey_GetState(pContext);
-			if(pPokey)
+			for(i = 0; i < 4; i++)
 			{
-				u32 i;
-				for(i = 0; i < 4; i++)
-				{
-					pPokey->aChannels[i].clk_acc_cycles = 0;
-				}
-
-				if(pPokey->audctl & 0x10)
-				{
-					u32 p12 = (((u32)pPokey->aChannels[1].audf) << 8) | (u32)pPokey->aChannels[0].audf;
-					pPokey->aChannels[1].counter = (pPokey->audctl & 0x40) ? (p12 + 7u) : (p12 + 1u);
-				}
-				else
-				{
-					pPokey->aChannels[0].counter = (pPokey->audctl & 0x40) ? ((u32)pPokey->aChannels[0].audf + 4u) : ((u32)pPokey->aChannels[0].audf + 1u);
-					pPokey->aChannels[1].counter = (u32)pPokey->aChannels[1].audf + 1u;
-				}
-				if(pPokey->audctl & 0x08)
-				{
-					u32 p34 = (((u32)pPokey->aChannels[3].audf) << 8) | (u32)pPokey->aChannels[2].audf;
-					pPokey->aChannels[3].counter = (pPokey->audctl & 0x20) ? (p34 + 7u) : (p34 + 1u);
-				}
-				else
-				{
-					pPokey->aChannels[2].counter = (pPokey->audctl & 0x20) ? ((u32)pPokey->aChannels[2].audf + 4u) : ((u32)pPokey->aChannels[2].audf + 1u);
-					pPokey->aChannels[3].counter = (u32)pPokey->aChannels[3].audf + 1u;
-				}
+				pPokey->aChannels[i].output = 1;
+				Pokey_ForceReload(pContext, pPokey, i, llNow + STIMER_RELOAD_DELAY);
 			}
+			Pokey_UpdateTimerEvent(pContext, pPokey);
 		}
-
-		llNow = PokeyMasterReferenceCycle(pContext);
-
-		period = Pokey_TimerPeriodCpuCycles(pContext, 1);
-		pIoData->llTimer1Cycle = period ? (llNow + period) : CYCLE_NEVER;
-
-		period = Pokey_TimerPeriodCpuCycles(pContext, 2);
-		pIoData->llTimer2Cycle = period ? (llNow + period) : CYCLE_NEVER;
-
-		period = Pokey_TimerPeriodCpuCycles(pContext, 4);
-		pIoData->llTimer4Cycle = period ? (llNow + period) : CYCLE_NEVER;
-
-		AtariIoCycleTimedEventUpdate(pContext);
 	}
 
 	return &RAM[IO_STIMER_KBCODE];
@@ -1735,8 +1288,6 @@ u8 *Pokey_STIMER_KBCODE(_6502_Context_t *pContext, u8 *pValue)
 u8 *Pokey_SKREST_RANDOM(_6502_Context_t *pContext, u8 *pValue)
 {
 	PokeyState_t *pPokey = Pokey_GetState(pContext);
-
-	Pokey_Sync(pContext, pContext->llCycleCounter);
 
 	if(pValue)
 	{
@@ -1754,9 +1305,7 @@ u8 *Pokey_SKREST_RANDOM(_6502_Context_t *pContext, u8 *pValue)
 	   9-bit one while AUDCTL bit 7 is set (AHRM 14.4). */
 	if(pPokey)
 	{
-		RAM[IO_SKREST_RANDOM] = (SRAM[IO_AUDCTL_ALLPOT] & 0x80)
-									? (u8)(pPokey->lfsr9 >> 1)
-									: (u8)pPokey->lfsr17;
+		RAM[IO_SKREST_RANDOM] = Pokey_Random(pContext, Pokey_PolyShifts(pPokey, AtariIoCurrentCycle(pContext)));
 	}
 
 	return &RAM[IO_SKREST_RANDOM];
@@ -1767,7 +1316,7 @@ u8 *Pokey_POTGO(_6502_Context_t *pContext, u8 *pValue)
 {
 	if(pValue)
 	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
+		Pokey_Sync(pContext, AtariIoCurrentCycle(pContext));
 		SRAM[IO_POTGO] = *pValue;
 		Pokey_PotStartScan(pContext);
 #ifdef VERBOSE_REGISTER
@@ -1780,15 +1329,15 @@ u8 *Pokey_POTGO(_6502_Context_t *pContext, u8 *pValue)
 }
 
 static u8 aSioBuffer[1024];
-static u16 cSioOutIndex = 0;
+static u16 sSioOutIndex = 0; /* bytes of the command or data frame so far */
 static u16 sSioInIndex = 0;
 static u16 sSioInSize = 0;
-static u64 llSioInNextCycle = CYCLE_NEVER;
+static u8 bSioInShifting = 0; /* between start and stop bit */
+static u64 llSioInNextCycle = CYCLE_NEVER; /* next start or stop bit */
 
 /* SIO data phase state (for WRITE/PUT/VERIFY commands) */
 #define SIO_DATA_OFFSET 32
-static u8 cSioOutPhase = 0;
-static u16 sSioDataIndex = 0;
+static u8 bSioDataPhase = 0;
 static u8 cSioPendingCmd = 0;
 static u16 sSioPendingSector = 0;
 static u16 sSioPendingBytes = 0;
@@ -1815,6 +1364,35 @@ static u8 Pokey_SioDiskPresent(IoData_t *pIoData)
 	return (u8)(pIoData->pDisk1 != NULL && pIoData->lDiskSize > 16);
 }
 
+/* The serial input shift register is busy from the start bit to the stop bit
+   (SKSTAT bit 1). In asynchronous receive mode timers 3 and 4 run just that
+   long, which gives the sound of a disk load (AHRM 5.6). */
+static void Pokey_SetReceiving(_6502_Context_t *pContext, u8 bReceiving)
+{
+	PokeyState_t *pPokey = Pokey_GetState(pContext);
+
+	if(bReceiving)
+	{
+		RAM[IO_SKCTL_SKSTAT] &= (u8)~0x02;
+	}
+	else
+		RAM[IO_SKCTL_SKSTAT] |= 0x02;
+
+	if(!pPokey || pPokey->receiving == bReceiving)
+	{
+		return;
+	}
+
+	Pokey_Sync(pContext, AtariIoCurrentCycle(pContext));
+	pPokey->receiving = bReceiving;
+	if(SRAM[IO_SKCTL_SKSTAT] & 0x10)
+	{
+		Pokey_ReloadTimer(pContext, pPokey, 2, pPokey->last_cycle);
+		Pokey_ReloadTimer(pContext, pPokey, 3, pPokey->last_cycle);
+		Pokey_UpdateTimerEvent(pContext, pPokey);
+	}
+}
+
 /* The drive sends the queued response bytes one by one; see
    Pokey_SerialInputSync(). */
 static void Pokey_SioQueueSerinResponse(_6502_Context_t *pContext, u16 size)
@@ -1823,22 +1401,31 @@ static void Pokey_SioQueueSerinResponse(_6502_Context_t *pContext, u16 size)
 
 	sSioInSize = size;
 	sSioInIndex = 0;
-	llSioInNextCycle = PokeyMasterReferenceCycle(pContext) + SERIAL_INPUT_FIRST_DATA_READY_CYCLES;
+	bSioInShifting = 0;
+	llSioInNextCycle = AtariIoCurrentCycle(pContext) + SERIAL_INPUT_FIRST_DATA_READY_CYCLES - SERIAL_INPUT_SHIFT_CYCLES;
 	pIoData->llSerialInputDataReadyCycle = llSioInNextCycle;
 	AtariIoCycleTimedEventUpdate(pContext);
 }
 
-/* Shift in every response byte whose time has come. Each byte is copied into
-   SERIN and raises the serial input IRQ; a byte that arrives while that IRQ is
-   still pending sets the overrun bit, SKSTAT bit 5 (AHRM 5.6). The drive
-   paces the bytes itself, independent of when the CPU reads SERIN. */
+/* Shift in every response byte whose time has come. After its stop bit a byte
+   is copied into SERIN and raises the serial input IRQ; when that IRQ is still
+   pending the overrun bit is set, SKSTAT bit 5 (AHRM 5.6). The drive paces the
+   bytes itself, independent of when the CPU reads SERIN. */
 void Pokey_SerialInputSync(_6502_Context_t *pContext)
 {
 	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
-	u64 llNow = PokeyMasterReferenceCycle(pContext);
+	u64 llNow = AtariIoCurrentCycle(pContext);
 
 	while(sSioInSize > 0 && llSioInNextCycle <= llNow)
 	{
+		bSioInShifting ^= 1;
+		Pokey_SetReceiving(pContext, bSioInShifting);
+		if(bSioInShifting) /* start bit */
+		{
+			llSioInNextCycle += SERIAL_INPUT_SHIFT_CYCLES;
+			continue;
+		}
+
 		if((SRAM[IO_IRQEN_IRQST] & IRQ_SERIAL_INPUT_DATA_READY) &&
 		   !(RAM[IO_IRQEN_IRQST] & IRQ_SERIAL_INPUT_DATA_READY))
 		{
@@ -1859,14 +1446,8 @@ void Pokey_SerialInputSync(_6502_Context_t *pContext)
 		{
 			llSioInNextCycle = CYCLE_NEVER;
 		}
-		else if(sSioInIndex == 1)
-		{
-			llSioInNextCycle += SERIAL_INPUT_FIRST_DATA_READY_CYCLES;
-		}
 		else
-		{
-			llSioInNextCycle += SERIAL_INPUT_DATA_READY_CYCLES;
-		}
+			llSioInNextCycle += (sSioInIndex == 1 ? SERIAL_INPUT_FIRST_DATA_READY_CYCLES : SERIAL_INPUT_DATA_READY_CYCLES) - SERIAL_INPUT_SHIFT_CYCLES;
 	}
 
 	pIoData->llSerialInputDataReadyCycle = llSioInNextCycle;
@@ -1878,16 +1459,13 @@ void Pokey_SerialInputSync(_6502_Context_t *pContext)
    internal clock, assume a 19200 baud byte. */
 static u64 Pokey_SerialOutputBitCycles(_6502_Context_t *pContext)
 {
+	PokeyState_t *pPokey = Pokey_GetState(pContext);
 	u8 cClockMode = (u8)((SRAM[IO_SKCTL_SKSTAT] >> 4) & 0x07);
 	u64 llPeriod = 0;
 
-	if(cClockMode >= 6)
+	if(pPokey && cClockMode >= 2)
 	{
-		llPeriod = Pokey_TimerPeriodCpuCycles(pContext, 2);
-	}
-	else if(cClockMode >= 2)
-	{
-		llPeriod = Pokey_TimerPeriodCpuCycles(pContext, 4);
+		llPeriod = Pokey_SerialTimerPeriod(pContext, pPokey, cClockMode >= 6 ? 1 : 3);
 	}
 
 	return llPeriod ? 2 * llPeriod : SERIAL_OUTPUT_DATA_NEEDED_CYCLES / 10;
@@ -1901,7 +1479,7 @@ static u64 Pokey_SerialOutputBitCycles(_6502_Context_t *pContext)
 static void Pokey_SerialOutputWrite(_6502_Context_t *pContext)
 {
 	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
-	u64 llNow = PokeyMasterReferenceCycle(pContext);
+	u64 llNow = AtariIoCurrentCycle(pContext);
 	u64 llBit = Pokey_SerialOutputBitCycles(pContext);
 	u64 llLoad;
 
@@ -1927,24 +1505,32 @@ static void Pokey_SerialOutputWrite(_6502_Context_t *pContext)
 	AtariIoCycleTimedEventUpdate(pContext);
 }
 
+/* The drive forgets a command in progress and stops sending. */
+static void Pokey_SioReset(_6502_Context_t *pContext)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+
+	sSioOutIndex = 0;
+	bSioDataPhase = 0;
+	sSioInSize = 0;
+	sSioInIndex = 0;
+	bSioInShifting = 0;
+	llSioInNextCycle = CYCLE_NEVER;
+	pIoData->llSerialInputDataReadyCycle = CYCLE_NEVER;
+	Pokey_SetReceiving(pContext, 0);
+	AtariIoCycleTimedEventUpdate(pContext);
+}
+
 /* Initialization mode resets the serial port state machines and drops a
    queued SEROUT byte (AHRM 5.6); the emulated drive starts over as well. */
 static void Pokey_SerialReset(_6502_Context_t *pContext)
 {
 	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
 
-	cSioOutIndex = 0;
-	cSioOutPhase = 0;
-	sSioDataIndex = 0;
-	sSioInSize = 0;
-	sSioInIndex = 0;
-	llSioInNextCycle = CYCLE_NEVER;
-
-	pIoData->llSerialInputDataReadyCycle = CYCLE_NEVER;
 	pIoData->llSerialOutputNeedDataCycle = CYCLE_NEVER;
 	pIoData->llSerialOutputTransmissionDoneCycle = CYCLE_NEVER;
 	Pokey_SetSerialOutputIdle(pContext, 1);
-	AtariIoCycleTimedEventUpdate(pContext);
+	Pokey_SioReset(pContext);
 }
 
 static void Pokey_SioSectorBytesAndOffset(u16 sSectorIndex, u16 sSectorSize,
@@ -2076,8 +1662,7 @@ static void Pokey_SioDiskCommand(_6502_Context_t *pContext)
 		}
 
 		/* Enter data phase: ACK command, wait for data frame */
-		cSioOutPhase = 1;
-		sSioDataIndex = 0;
+		bSioDataPhase = 1;
 		cSioPendingCmd = aSioBuffer[1];
 		sSioPendingSector = sSectorIndex;
 		sSioPendingBytes = sBytesToRead;
@@ -2115,12 +1700,81 @@ static void Pokey_SioDiskCommand(_6502_Context_t *pContext)
 	}
 }
 
-/* $D20D SEROUT/SERIN */
-u8 *Pokey_SEROUT_SERIN(_6502_Context_t *pContext, u8 *pValue)
+/* The SIO command line: PIA CB2 low while the computer sends a command frame.
+   A falling edge makes the drive listen and drop what it was doing; it checks
+   and executes the five bytes it got when the line rises (AHRM 9.1). */
+void Pokey_SioCommandLine(_6502_Context_t *pContext, u8 bAsserted)
 {
 	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
 
-	Pokey_Sync(pContext, pContext->llCycleCounter);
+	if(bAsserted)
+	{
+		Pokey_SioReset(pContext);
+		return;
+	}
+
+	/* Devices ignore frames for other device IDs and frames with a bad
+	   checksum; the OS then times out (AHRM 9.1). */
+	if(sSioOutIndex == 5 && aSioBuffer[0] == SIO_DEVICE_D1 && Pokey_SioDiskPresent(pIoData) &&
+	   AtariIo_SioChecksum(aSioBuffer, 4) == aSioBuffer[4])
+	{
+		Pokey_SioDiskCommand(pContext);
+	}
+#ifdef VERBOSE_SIO
+	else
+	{
+		u32 lIndex;
+
+		printf("Ignored SIO frame (checksum expected %02X): ",
+			   AtariIo_SioChecksum(aSioBuffer, 4));
+
+		for(lIndex = 0; lIndex < sSioOutIndex; lIndex++)
+		{
+			printf("%02X ", aSioBuffer[lIndex]);
+		}
+
+		printf("\n");
+	}
+#endif
+	sSioOutIndex = 0;
+}
+
+/* Execute a WRITE, PUT or VERIFY whose data frame has arrived. */
+static void Pokey_SioDataFrame(_6502_Context_t *pContext)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+	u8 *pData = &aSioBuffer[SIO_DATA_OFFSET];
+	u16 sBytes;
+	u32 lOffset;
+
+	Pokey_SioSectorBytesAndOffset(sSioPendingSector, ((AtrHeader_t *)pIoData->pDisk1)->sSectorSize,
+								  &sBytes, &lOffset);
+
+	if(AtariIo_SioChecksum(pData, sSioPendingBytes) != pData[sSioPendingBytes] ||
+	   !Pokey_SioDiskPresent(pIoData) || lOffset + 16 >= pIoData->lDiskSize || sBytes != sSioPendingBytes)
+	{
+		Pokey_SioNak(pContext);
+		return;
+	}
+
+	aSioBuffer[0] = 'A';
+	aSioBuffer[1] = 'C';
+	if(cSioPendingCmd == 0x56) /* VERIFY */
+	{
+		if(memcmp(pIoData->pDisk1 + 16 + lOffset, pData, sBytes) != 0)
+		{
+			aSioBuffer[1] = 'E';
+		}
+	}
+	else
+		memcpy(pIoData->pDisk1 + 16 + lOffset, pData, sBytes);
+	Pokey_SioQueueSerinResponse(pContext, 2);
+}
+
+/* $D20D SEROUT/SERIN */
+u8 *Pokey_SEROUT_SERIN(_6502_Context_t *pContext, u8 *pValue)
+{
+	Pokey_Sync(pContext, AtariIoCurrentCycle(pContext));
 
 	/* Reading SERIN has no side effects (AHRM 5.6). */
 	if(!pValue)
@@ -2135,105 +1789,26 @@ u8 *Pokey_SEROUT_SERIN(_6502_Context_t *pContext, u8 *pValue)
 #endif
 	Pokey_SerialOutputWrite(pContext);
 
-	/* --- Data phase (WRITE/PUT/VERIFY) --- */
-	if(cSioOutPhase == 1)
+	if(PIA_SIO_COMMAND(SRAM[IO_PBCTL]))
 	{
-		u16 expected;
-
-		aSioBuffer[SIO_DATA_OFFSET + sSioDataIndex] = *pValue;
-		sSioDataIndex++;
-
-		expected = sSioPendingBytes + 1; /* data + checksum */
-		if(sSioDataIndex == expected)
+		/* A frame of any other length than five bytes is ignored. */
+		if(sSioOutIndex < 5)
 		{
-			u16 sSectorSize = ((AtrHeader_t *)pIoData->pDisk1)->sSectorSize;
-			u16 sBytesToRead;
-			u32 lOffset;
-			u8 provided = aSioBuffer[SIO_DATA_OFFSET + sSioPendingBytes];
-			u8 calculated = AtariIo_SioChecksum(&aSioBuffer[SIO_DATA_OFFSET], sSioPendingBytes);
-
-			Pokey_SioSectorBytesAndOffset(sSioPendingSector, sSectorSize, &sBytesToRead, &lOffset);
-
-			if(calculated != provided || !Pokey_SioDiskPresent(pIoData) ||
-			   sSioPendingSector == 0 || lOffset + 16 >= pIoData->lDiskSize ||
-			   sBytesToRead != sSioPendingBytes)
-			{
-				Pokey_SioNak(pContext);
-			}
-			else if(cSioPendingCmd == 0x56) /* VERIFY */
-			{
-				u32 vi;
-				u8 ok = 1;
-
-				for(vi = 0; vi < sBytesToRead; vi++)
-				{
-					if(pIoData->pDisk1[16 + lOffset + vi] != aSioBuffer[SIO_DATA_OFFSET + vi])
-					{
-						ok = 0;
-						break;
-					}
-				}
-				aSioBuffer[0] = 'A';
-				aSioBuffer[1] = ok ? 'C' : 'E';
-				Pokey_SioQueueSerinResponse(pContext, 2);
-			}
-			else /* WRITE / PUT */
-			{
-				memcpy(pIoData->pDisk1 + 16 + lOffset,
-					   &aSioBuffer[SIO_DATA_OFFSET], sBytesToRead);
-				aSioBuffer[0] = 'A';
-				aSioBuffer[1] = 'C';
-				Pokey_SioQueueSerinResponse(pContext, 2);
-			}
-
-			/* Reset data phase state */
-			cSioOutPhase = 0;
-			sSioDataIndex = 0;
-			cSioPendingCmd = 0;
-			sSioPendingSector = 0;
-			sSioPendingBytes = 0;
-			cSioOutIndex = 0;
+			aSioBuffer[sSioOutIndex] = *pValue;
 		}
-
-		return &RAM[IO_SEROUT_SERIN];
-	}
-
-	/* --- Command phase --- */
-	if(cSioOutIndex == 0 && *pValue > 0 && *pValue < 255)
-	{
-		aSioBuffer[cSioOutIndex++] = *pValue;
-	}
-	else if(cSioOutIndex > 0)
-	{
-		aSioBuffer[cSioOutIndex++] = *pValue;
-
-		if(cSioOutIndex == 5)
+		if(sSioOutIndex <= 5)
 		{
-			cSioOutIndex = 0;
-
-			/* Devices ignore frames for other device IDs and frames with a
-			   bad checksum; the OS then times out (AHRM 9.1). */
-			if(aSioBuffer[0] == SIO_DEVICE_D1 && Pokey_SioDiskPresent(pIoData) &&
-			   AtariIo_SioChecksum(aSioBuffer, 4) == aSioBuffer[4])
-			{
-				Pokey_SioDiskCommand(pContext);
-			}
-#ifdef VERBOSE_SIO
-			else
-			{
-				u32 lIndex;
-
-				printf("Ignored SIO frame (checksum expected %02X): ",
-					   AtariIo_SioChecksum(aSioBuffer, 4));
-
-				for(lIndex = 0; lIndex < 5; lIndex++)
-				{
-					printf("%02X ", aSioBuffer[lIndex]);
-				}
-
-				printf("\n");
-			}
-#endif
+			sSioOutIndex++;
+		}
+	}
+	else if(bSioDataPhase)
+	{
+		aSioBuffer[SIO_DATA_OFFSET + sSioOutIndex++] = *pValue;
+		if(sSioOutIndex == sSioPendingBytes + 1) /* data + checksum */
+		{
+			bSioDataPhase = 0;
+			sSioOutIndex = 0;
+			Pokey_SioDataFrame(pContext);
 		}
 	}
 
@@ -2245,7 +1820,7 @@ u8 *Pokey_IRQEN_IRQST(_6502_Context_t *pContext, u8 *pValue)
 {
 	if(pValue)
 	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
+		Pokey_Sync(pContext, AtariIoCurrentCycle(pContext));
 #ifdef VERBOSE_IRQ
 		printf("$%04X: IRQEN [%16llu] ", pContext->tCpu.pc, pContext->llCycleCounter);
 
@@ -2314,6 +1889,10 @@ u8 *Pokey_IRQEN_IRQST(_6502_Context_t *pContext, u8 *pValue)
 		SRAM[IO_IRQEN_IRQST] = *pValue;
 		RAM[IO_IRQEN_IRQST] |= (u8)~*pValue & (u8)~IRQ_SERIAL_OUTPUT_TRANSMISSION_DONE;
 		Pokey_UpdateIrqLine(pContext);
+		if(Pokey_GetState(pContext))
+		{
+			Pokey_UpdateTimerEvent(pContext, Pokey_GetState(pContext));
+		}
 #ifdef VERBOSE_REGISTER
 		printf("             [%16llu]", pContext->llCycleCounter);
 		printf(" IRQEN: %02X\n", *pValue);
@@ -2323,19 +1902,144 @@ u8 *Pokey_IRQEN_IRQST(_6502_Context_t *pContext, u8 *pValue)
 	return &RAM[IO_IRQEN_IRQST];
 }
 
+/********************************************************************
+*
+*
+* Keyboard
+*
+*
+********************************************************************/
+
+/* Scan the key matrix. A key registers only while it is the only one down,
+   and it stays the pressed key until it is released (AHRM 5.8, debounce on).
+   The scan runs at once instead of over many 15 kHz clocks. With SKCTL bit 1
+   off it stops: no key counts as pressed and the Shift bit freezes. */
+static void Pokey_ScanKeyboard(_6502_Context_t *pContext)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+	u8 cKey = KEY_NONE;
+	u32 i;
+
+	if(!(SRAM[IO_SKCTL_SKSTAT] & 0x02))
+	{
+		pIoData->cPressedKey = KEY_NONE;
+		RAM[IO_SKCTL_SKSTAT] |= 0x04;
+		return;
+	}
+
+	RAM[IO_SKCTL_SKSTAT] = (u8)((RAM[IO_SKCTL_SKSTAT] & ~0x08) | (pIoData->bShiftKeyDown ? 0 : 0x08));
+
+	if(pIoData->cPressedKey != KEY_NONE && pIoData->aKeyMatrix[pIoData->cPressedKey])
+	{
+		return;
+	}
+
+	pIoData->cPressedKey = KEY_NONE;
+	RAM[IO_SKCTL_SKSTAT] |= 0x04;
+	for(i = 0; i < 64; i++)
+	{
+		if(pIoData->aKeyMatrix[i])
+		{
+			if(cKey != KEY_NONE)
+			{
+				return;
+			}
+			cKey = (u8)i;
+		}
+	}
+	if(cKey == KEY_NONE)
+	{
+		return;
+	}
+
+	/* A new key while the keyboard IRQ is still pending is an overrun. */
+	if(!(RAM[IO_IRQEN_IRQST] & IRQ_OTHER_KEY_PRESSED))
+	{
+		RAM[IO_SKCTL_SKSTAT] &= (u8)~0x40;
+	}
+
+	pIoData->cPressedKey = cKey;
+	RAM[IO_STIMER_KBCODE] = (u8)((pIoData->aKeyMatrix[cKey] & 0xc0) | cKey);
+	RAM[IO_SKCTL_SKSTAT] &= (u8)~0x04;
+	Pokey_RaiseIrq(pContext, IRQ_OTHER_KEY_PRESSED);
+}
+
+void Pokey_KeyDown(_6502_Context_t *pContext, u8 cKeyCode)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+
+	pIoData->aKeyMatrix[cKeyCode & 0x3f] = (u8)((cKeyCode & 0xc0) | 0x01);
+	Pokey_ScanKeyboard(pContext);
+}
+
+void Pokey_KeyUp(_6502_Context_t *pContext, u8 cKeyCode)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+
+	pIoData->aKeyMatrix[cKeyCode & 0x3f] = 0;
+	Pokey_ScanKeyboard(pContext);
+}
+
+void Pokey_ShiftKey(_6502_Context_t *pContext, u8 bDown)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+
+	pIoData->bShiftKeyDown = bDown;
+	Pokey_ScanKeyboard(pContext);
+}
+
+void Pokey_BreakKey(_6502_Context_t *pContext)
+{
+	if(SRAM[IO_SKCTL_SKSTAT] & 0x02)
+	{
+		Pokey_RaiseIrq(pContext, IRQ_BREAK_KEY_PRESSED);
+	}
+}
+
 /* $D20F SKCTL/SKSTAT */
 u8 *Pokey_SKCTL_SKSTAT(_6502_Context_t *pContext, u8 *pValue)
 {
 	if(pValue)
 	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
-		Pokey_PotPrepareSkctlWrite(pContext);
+		PokeyState_t *pPokey = Pokey_GetState(pContext);
+		u64 llNow = AtariIoCurrentCycle(pContext);
+		u8 bWasHeld = (u8)(pPokey && Pokey_IsHeldInReset(pContext, pPokey, 3));
+
+		Pokey_Sync(pContext, llNow);
+		Pokey_PotUpdate(pContext);
+		if(pPokey)
+		{
+			Pokey_StopTimers(pContext, pPokey, llNow);
+		}
 		SRAM[IO_SKCTL_SKSTAT] = *pValue;
+
 		if((*pValue & 0x03) == 0)
 		{
 			Pokey_SerialReset(pContext);
 		}
-		Pokey_ArmInactiveTimers(pContext);
+		if(pPokey)
+		{
+			/* Initialization mode holds the 15/64 kHz clocks and the
+			   polynomial counters in reset (AHRM 5.2). */
+			if((*pValue & 0x03) == 0)
+			{
+				pPokey->clock_start = CYCLE_NEVER;
+			}
+			else if(pPokey->clock_start == CYCLE_NEVER)
+			{
+				pPokey->clock_start = llNow;
+			}
+
+			Pokey_RestartTimers(pContext, pPokey, llNow);
+			if(bWasHeld || Pokey_IsHeldInReset(pContext, pPokey, 3))
+			{
+				Pokey_ReloadTimer(pContext, pPokey, 2, llNow);
+				Pokey_ReloadTimer(pContext, pPokey, 3, llNow);
+			}
+			Pokey_UpdateTimerEvent(pContext, pPokey);
+		}
+		Pokey_PotAlignScan(pContext);
+		Pokey_ScanKeyboard(pContext);
 #ifdef VERBOSE_REGISTER
 		printf("             [%16llu]", pContext->llCycleCounter);
 		printf(" SKCTL: %02X\n", *pValue);
@@ -2343,7 +2047,6 @@ u8 *Pokey_SKCTL_SKSTAT(_6502_Context_t *pContext, u8 *pValue)
 	}
 	else
 	{
-		Pokey_Sync(pContext, pContext->llCycleCounter);
 		Pokey_SerialInputSync(pContext);
 	}
 

@@ -69,7 +69,7 @@ static void ExecuteAbsolute(_6502_Context_t *pContext, u8 cOpcode, u16 sAddress)
 	pContext->pMemory[PROGRAM_ADDRESS + 2] = (u8)(sAddress >> 8);
 	pContext->tCpu.pc = PROGRAM_ADDRESS;
 	pContext->tCpu.ps.i = 1;
-	pContext->llStallCycleCounter = 0;
+	pContext->ePending = CPU_PENDING_NONE;
 	_6502_Execute(pContext);
 }
 
@@ -248,6 +248,7 @@ static int TestShiftArrowSendsCursorKeysAndReleases(void)
 	u32 i;
 
 	REQUIRE(pContext != NULL, "machine open failed");
+	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03); /* enables the keyboard scan */
 
 	for(i = 0; i < 4; i++)
 	{
@@ -293,6 +294,7 @@ static int TestHostKeyRepeatsAreIgnored(void)
 	_6502_Context_t *pContext = tMachine.pContext;
 
 	REQUIRE(pContext != NULL, "machine open failed");
+	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03); /* enables the keyboard scan */
 
 	/* POKEY has no auto-repeat; the OS repeats while SKSTAT bit 2 is low (AHRM 5.8). */
 	SendKey(pContext, SDL_KEYDOWN, SDLK_a, KMOD_NONE, 0);
@@ -318,6 +320,7 @@ static int TestSpecialKeysReachAtariKeyCodes(void)
 	u32 i;
 
 	REQUIRE(pContext != NULL, "machine open failed");
+	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03); /* enables the keyboard scan */
 
 	for(i = 0; i < sizeof(aSyms) / sizeof(aSyms[0]); i++)
 	{
@@ -454,6 +457,7 @@ static int TestPokeyIrqLatchesOnlyEnabledSources(void)
 	REQUIRE(CpuRead(pContext, IO_IRQEN_IRQST) == 0xf7, "disabled timer 1 latched IRQST $%02X", pContext->tCpu.a);
 	REQUIRE(pContext->cIrqPendingFlag == 0, "disabled timer 1 asserted the IRQ line");
 
+	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03); /* enables the keyboard scan */
 	SendKey(pContext, SDL_KEYDOWN, SDLK_a, KMOD_NONE, 0);
 	SendKey(pContext, SDL_KEYUP, SDLK_a, KMOD_NONE, 0);
 	REQUIRE(CpuRead(pContext, IO_IRQEN_IRQST) == 0xb7, "key press left IRQST at $%02X instead of $B7", pContext->tCpu.a);
@@ -478,6 +482,8 @@ static int TestIrqLineIsALevelNotACount(void)
 	REQUIRE(pContext != NULL, "machine open failed");
 
 	sIrqVector = (u16)(pIoData->pFloatingPointRom[0x27fe] | (pIoData->pFloatingPointRom[0x27ff] << 8));
+
+	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03); /* enables the keyboard scan */
 
 	/* Three key presses while I is set, acknowledged once: no stale IRQs follow. */
 	CpuWrite(pContext, IO_IRQEN_IRQST, IRQ_OTHER_KEY_PRESSED);
@@ -595,7 +601,7 @@ static void RunCycles(_6502_Context_t *pContext, u32 lCycles)
 	pContext->pMemory[IDLE_ADDRESS + 2] = (u8)(IDLE_ADDRESS >> 8);
 	pContext->tCpu.pc = IDLE_ADDRESS;
 	pContext->tCpu.ps.i = 1;
-	pContext->llStallCycleCounter = 0;
+	pContext->ePending = CPU_PENDING_NONE;
 	_6502_Run(pContext, pContext->llCycleCounter + lCycles);
 }
 
@@ -624,11 +630,16 @@ static int RandomMatchesCounters(u8 c17, u8 c9)
 
 static u8 RandomAfterInit(_6502_Context_t *pContext, u8 cAudctl)
 {
+	u64 llStartCycle;
+
 	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x00);
 	CpuWrite(pContext, IO_AUDCTL_ALLPOT, cAudctl);
 	RunCycles(pContext, 40);
 	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03);
+	llStartCycle = pContext->llCycleCounter;
 	RunCycles(pContext, 1000);
+	/* RunCycles stops at the end of a line; read after a fixed delay. */
+	pContext->llCycleCounter = llStartCycle + 1500;
 	return CpuRead(pContext, IO_SKREST_RANDOM);
 }
 
@@ -671,7 +682,7 @@ static int CheckRandom(const char *pAudioDriver)
 	RunCycles(pContext, 40);
 	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03);
 	cFirst = CpuRead(pContext, IO_SKREST_RANDOM);
-	REQUIRE(cFirst == 0x7f || cFirst == 0x3f || cFirst == 0x1f || cFirst == 0x0f,
+	REQUIRE(cFirst == 0x1f,
 			"%s: 9-bit RANDOM right after init mode read $%02X", pAudioDriver, cFirst);
 
 	/* The same delay after init mode reads the 17-bit counter, or the 9-bit
@@ -691,39 +702,189 @@ static int TestRandomRunsWithAndWithoutAudio(void)
 	return CheckRandom("dummy") && CheckRandom("a8e-no-audio");
 }
 
-static int TestTimerPeriodsUseAudfZeroAsDivisorOne(void)
+/* Clears IRQST and checks the cycles, counted from llStart, at which a timer
+   IRQ shows. aExpected ends with 0. */
+static int CheckTimerIrqs(_6502_Context_t *pContext, u8 cMask, u64 llStart, const u32 *aExpected, const char *pName)
+{
+	IoData_t *pIoData = (IoData_t *)pContext->pIoData;
+	u8 cValue = 0;
+
+	Pokey_IRQEN_IRQST(pContext, &cValue);
+	cValue = cMask;
+	Pokey_IRQEN_IRQST(pContext, &cValue);
+	while(*aExpected)
+	{
+		pContext->llCycleCounter++;
+		if(pContext->llCycleCounter >= pIoData->llPokeyTimerCycle)
+		{
+			Pokey_Sync(pContext, pContext->llCycleCounter);
+		}
+		if(!(pContext->pMemory[IO_IRQEN_IRQST] & cMask))
+		{
+			REQUIRE(pContext->llCycleCounter - llStart == *aExpected, "%s: timer IRQ after %u cycles instead of %u",
+					pName, (u32)(pContext->llCycleCounter - llStart), *aExpected);
+			pContext->pMemory[IO_IRQEN_IRQST] |= cMask;
+			aExpected++;
+		}
+		REQUIRE(pContext->llCycleCounter - llStart < 10000, "%s: no timer IRQ", pName);
+	}
+
+	return 1;
+}
+
+/* A machine without scan lines whose initialization mode ends on cycle 0. */
+static ProbeMachine_t OpenTimerMachine(void)
+{
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	u8 cValue = 0x03;
+
+	if(tMachine.pContext)
+	{
+		tMachine.pIoData->llDisplayListFetchCycle = CYCLE_NEVER;
+		tMachine.pContext->llCycleCounter = 0;
+		Pokey_SKCTL_SKSTAT(tMachine.pContext, &cValue);
+	}
+
+	return tMachine;
+}
+
+/* AHRM 5.3: at 1.79 MHz a timer period is AUDF + 4 cycles, AUDF + 7 for a
+   linked pair, and STIMER reloads the counters three cycles after the write. */
+static int TestTimerPeriods(void)
+{
+	static const struct
+	{
+		const char *pName;
+		u8 cAudctl;
+		u8 aAudf[4];
+		u8 cSkctl;
+		u8 cMask;
+		u32 aExpected[5];
+	} aCases[] = {
+		{"AUDF1=0", 0x40, {0, 0, 0, 0}, 0x03, IRQ_TIMER_1, {8, 12, 16, 20, 0}},
+		{"AUDF1=5", 0x40, {5, 0, 0, 0}, 0x03, IRQ_TIMER_1, {13, 22, 31, 40, 0}},
+		{"linked $0000", 0x50, {0, 0, 0, 0}, 0x03, IRQ_TIMER_2, {11, 18, 25, 32, 0}},
+		{"linked $0028, 19200 baud", 0x28, {0, 0, 0x28, 0}, 0x03, IRQ_TIMER_4, {51, 98, 145, 0}},
+		{"two-tone mode", 0x40, {0, 0xff, 0, 0}, 0x0b, IRQ_TIMER_1, {8, 14, 20, 0}},
+	};
+	const u64 llStart = 1000;
+	u32 i;
+	u32 j;
+
+	for(i = 0; i < sizeof(aCases) / sizeof(aCases[0]); i++)
+	{
+		ProbeMachine_t tMachine = OpenTimerMachine();
+		_6502_Context_t *pContext = tMachine.pContext;
+		u8 cAudctl = aCases[i].cAudctl;
+		u8 cSkctl = aCases[i].cSkctl;
+		u8 cStrobe = 0;
+
+		REQUIRE(pContext != NULL, "machine open failed");
+
+		/* Park the timers with long counts just before the STIMER write. */
+		Pokey_AUDCTL_ALLPOT(pContext, &cAudctl);
+		memset(&pContext->pShadowMemory[IO_AUDF1_POT0], 0xff, 8);
+		pContext->llCycleCounter = llStart - 20;
+		Pokey_STIMER_KBCODE(pContext, &cStrobe);
+		pContext->llCycleCounter = llStart;
+		Pokey_Sync(pContext, llStart);
+		for(j = 0; j < 4; j++)
+		{
+			pContext->pShadowMemory[IO_AUDF1_POT0 + 2 * j] = aCases[i].aAudf[j];
+		}
+		Pokey_STIMER_KBCODE(pContext, &cStrobe);
+		Pokey_SKCTL_SKSTAT(pContext, &cSkctl);
+		if(!CheckTimerIrqs(pContext, aCases[i].cMask, llStart, aCases[i].aExpected, aCases[i].pName))
+		{
+			return 0;
+		}
+
+		ProbeMachine_Close(&tMachine);
+	}
+
+	return 1;
+}
+
+/* The 64 and 15 kHz clocks start 19 and 78 cycles after initialization mode
+   (AHRM 5.2); the first underflow with AUDF=0 shows 5 cycles later. */
+static int TestSlowClocksStartAfterInitMode(void)
+{
+	static const u32 a64kHz[] = {24, 52, 80, 0};
+	static const u32 a15kHz[] = {83, 197, 311, 0};
+	u32 i;
+
+	for(i = 0; i < 2; i++)
+	{
+		ProbeMachine_t tMachine = OpenTimerMachine();
+		_6502_Context_t *pContext = tMachine.pContext;
+		u8 cValue = 0x00;
+
+		REQUIRE(pContext != NULL, "machine open failed");
+		pContext->llCycleCounter = 1000;
+		Pokey_SKCTL_SKSTAT(pContext, &cValue);
+		cValue = (u8)i;
+		Pokey_AUDCTL_ALLPOT(pContext, &cValue);
+		cValue = 0x00;
+		Pokey_AUDF1_POT0(pContext, &cValue);
+		pContext->llCycleCounter = 2000;
+		Pokey_STIMER_KBCODE(pContext, &cValue);
+		pContext->llCycleCounter = 3000;
+		Pokey_Sync(pContext, 3000);
+		REQUIRE((pContext->pMemory[IO_IRQEN_IRQST] & 0x07) == 0x07, "a timer ran in initialization mode");
+		cValue = 0x03;
+		Pokey_SKCTL_SKSTAT(pContext, &cValue);
+		if(!CheckTimerIrqs(pContext, IRQ_TIMER_1, 3000, i ? a15kHz : a64kHz, i ? "15 kHz clock" : "64 kHz clock"))
+		{
+			return 0;
+		}
+		ProbeMachine_Close(&tMachine);
+	}
+
+	return 1;
+}
+
+/* Bits 0-3 are open-collector lines: a pressed key or a written 1 pulls one
+   low (AHRM 6.11, 14.3). */
+static int TestConsolCombinesKeysAndOutput(void)
 {
 	ProbeMachine_t tMachine = ProbeMachine_Open();
 	_6502_Context_t *pContext = tMachine.pContext;
 
 	REQUIRE(pContext != NULL, "machine open failed");
+	CpuWrite(pContext, IO_CONSOL, 0x00);
+	REQUIRE(CpuRead(pContext, IO_CONSOL) == 0x0f, "idle CONSOL read $%02X", pContext->tCpu.a);
+	CpuWrite(pContext, IO_CONSOL, 0x08);
+	SendKey(pContext, SDL_KEYDOWN, SDLK_F2, KMOD_NONE, 0);
+	REQUIRE(CpuRead(pContext, IO_CONSOL) == 0x03, "CONSOL with OPTION down read $%02X", pContext->tCpu.a);
+	SendKey(pContext, SDL_KEYUP, SDLK_F2, KMOD_NONE, 0);
+	CpuWrite(pContext, IO_CONSOL, 0x01);
+	REQUIRE(CpuRead(pContext, IO_CONSOL) == 0x0e, "CONSOL with bit 0 written read $%02X", pContext->tCpu.a);
 
-	/* AHRM 5.3: AUDF = $00 is a divisor of 1. */
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+/* AHRM 5.8, with the debounce enabled as the OS sets it: a second key only
+   registers once the first one is up. SKCTL bit 1 enables the scan. */
+static int TestSecondKeyWaitsForTheFirst(void)
+{
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+
+	REQUIRE(pContext != NULL, "machine open failed");
 	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03);
-	CpuWrite(pContext, IO_AUDF1_POT0, 0x00);
-	CpuWrite(pContext, IO_AUDF2_POT2, 0x00);
-	CpuWrite(pContext, IO_AUDF3_POT4, 0x28);
-	CpuWrite(pContext, IO_AUDF4_POT6, 0x00);
-	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x00);
-	REQUIRE(Pokey_TimerPeriodCpuCycles(pContext, 1) == 28, "64 kHz AUDF1=0 period %llu", (unsigned long long)Pokey_TimerPeriodCpuCycles(pContext, 1));
-	REQUIRE(Pokey_TimerPeriodCpuCycles(pContext, 4) == 28, "64 kHz AUDF4=0 period %llu", (unsigned long long)Pokey_TimerPeriodCpuCycles(pContext, 4));
-	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x01);
-	REQUIRE(Pokey_TimerPeriodCpuCycles(pContext, 2) == 114, "15 kHz AUDF2=0 period %llu", (unsigned long long)Pokey_TimerPeriodCpuCycles(pContext, 2));
-	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x40);
-	REQUIRE(Pokey_TimerPeriodCpuCycles(pContext, 1) == 4, "1.79 MHz AUDF1=0 period %llu", (unsigned long long)Pokey_TimerPeriodCpuCycles(pContext, 1));
-	/* Linked 3+4 at 1.79 MHz, the SIO 19200 baud setting: N + 7. */
-	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x28);
-	REQUIRE(Pokey_TimerPeriodCpuCycles(pContext, 4) == 0x28 + 7, "linked $0028 period %llu", (unsigned long long)Pokey_TimerPeriodCpuCycles(pContext, 4));
+	SendKey(pContext, SDL_KEYDOWN, SDLK_a, KMOD_NONE, 0);
+	SendKey(pContext, SDL_KEYDOWN, SDLK_b, KMOD_NONE, 0);
+	REQUIRE(pContext->pMemory[IO_STIMER_KBCODE] == 0x3f, "B replaced the held A in KBCODE");
+	SendKey(pContext, SDL_KEYUP, SDLK_a, KMOD_NONE, 0);
+	REQUIRE(pContext->pMemory[IO_STIMER_KBCODE] == 0x15, "B did not register after A was released");
+	SendKey(pContext, SDL_KEYUP, SDLK_b, KMOD_NONE, 0);
 
-	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x00);
-	CpuWrite(pContext, IO_STIMER_KBCODE, 0x00);
-	REQUIRE(tMachine.pIoData->llTimer1Cycle != CYCLE_NEVER, "STIMER with AUDF1=0 did not start timer 1");
-
-	/* AHRM 5.2: init mode stops only the 15/64 kHz clocks. */
-	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x40);
-	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x00);
-	REQUIRE(Pokey_TimerPeriodCpuCycles(pContext, 1) == 4, "init mode stopped the 1.79 MHz timer 1");
-	REQUIRE(Pokey_TimerPeriodCpuCycles(pContext, 2) == 0, "init mode left the 64 kHz timer 2 running");
+	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x01);
+	SendKey(pContext, SDL_KEYDOWN, SDLK_a, KMOD_NONE, 0);
+	REQUIRE(pContext->pMemory[IO_SKCTL_SKSTAT] & 0x04, "a disabled scan saw a key");
+	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03);
+	REQUIRE(!(pContext->pMemory[IO_SKCTL_SKSTAT] & 0x04), "the scan missed a key that was already down");
 
 	ProbeMachine_Close(&tMachine);
 	return 1;
@@ -792,11 +953,13 @@ static u32 SioCommand(_6502_Context_t *pContext, u8 cDevice, u8 cCommand, u8 cCh
 	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x28);
 	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x23);
 	CpuWrite(pContext, IO_IRQEN_IRQST, 0x00);
+	CpuWrite(pContext, IO_PBCTL, 0x34); /* assert the command line */
 	for(i = 0; i < 5; i++)
 	{
 		CpuWrite(pContext, IO_SEROUT_SERIN, aFrame[i]);
 		RunCycles(pContext, 1000);
 	}
+	CpuWrite(pContext, IO_PBCTL, 0x3c);
 	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x13);
 	CpuWrite(pContext, IO_IRQEN_IRQST, IRQ_SERIAL_INPUT_DATA_READY);
 
@@ -848,6 +1011,48 @@ static int TestSioDriveAnswersOnlyValidD1Frames(void)
 		REQUIRE(aResponse[i] == 0xff, "format list byte %lu is $%02X", (unsigned long)(i - 2), aResponse[i]);
 	}
 	REQUIRE(aResponse[130] == SioChecksum(&aResponse[2], 128), "format list checksum $%02X", aResponse[130]);
+
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+/* A sector write: command frame, ACK, data frame, ACK and Complete. Bytes sent
+   while the command line is high belong to no command (AHRM 9.1). */
+static int TestSectorWriteAndCommandLine(void)
+{
+	static const u8 aStatus[5] = {0x31, 0x53, 0x01, 0x00, 0x85};
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+	IoData_t *pIoData = tMachine.pIoData;
+	u8 aData[129];
+	u8 aResponse[4];
+	u32 i;
+
+	REQUIRE(pContext != NULL, "machine open failed");
+	MountBlankDisk(pIoData);
+	REQUIRE(SioCommand(pContext, 0x31, 0x50, 0, aResponse, 4) == 1 && aResponse[0] == 'A', "no ACK for the write command");
+	for(i = 0; i < 128; i++)
+	{
+		aData[i] = (u8)(i * 7);
+	}
+	aData[128] = SioChecksum(aData, 128);
+	for(i = 0; i < 129; i++)
+	{
+		CpuWrite(pContext, IO_SEROUT_SERIN, aData[i]);
+		RunCycles(pContext, 1000);
+	}
+	REQUIRE(WaitSerialInput(pContext) && CpuRead(pContext, IO_SEROUT_SERIN) == 'A', "no ACK for the data frame");
+	CpuWrite(pContext, IO_IRQEN_IRQST, 0x00);
+	CpuWrite(pContext, IO_IRQEN_IRQST, IRQ_SERIAL_INPUT_DATA_READY);
+	REQUIRE(WaitSerialInput(pContext) && CpuRead(pContext, IO_SEROUT_SERIN) == 'C', "no Complete for the data frame");
+	REQUIRE(memcmp(pIoData->pDisk1 + 16, aData, 128) == 0, "the sector was not written");
+
+	for(i = 0; i < 5; i++)
+	{
+		CpuWrite(pContext, IO_SEROUT_SERIN, aStatus[i]);
+		RunCycles(pContext, 1000);
+	}
+	REQUIRE(pIoData->llSerialInputDataReadyCycle == CYCLE_NEVER, "the drive answered with the command line high");
 
 	ProbeMachine_Close(&tMachine);
 	return 1;
@@ -990,47 +1195,6 @@ static int TestSerialOutputCompletesForAnyByte(void)
 	return 1;
 }
 
-static int TestParkedTimerStartsAfterInitMode(void)
-{
-	ProbeMachine_t tMachine = ProbeMachine_Open();
-	_6502_Context_t *pContext = tMachine.pContext;
-	IoData_t *pIoData = tMachine.pIoData;
-	u64 llTimer4Cycle;
-
-	REQUIRE(pContext != NULL, "machine open failed");
-
-	/* AHRM 5.2, 5.3: the counters always run, but initialization mode stops
-	   the 64 kHz clock. A timer parked by an STIMER write in that state must
-	   start when the clock does. */
-	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x00);
-	CpuWrite(pContext, IO_AUDCTL_ALLPOT, 0x00);
-	CpuWrite(pContext, IO_AUDF1_POT0, 0x10);
-	CpuWrite(pContext, IO_AUDF4_POT6, 0x20);
-	CpuWrite(pContext, IO_STIMER_KBCODE, 0x00);
-	REQUIRE(pIoData->llTimer1Cycle == CYCLE_NEVER, "initialization mode did not park timer 1");
-
-	CpuWrite(pContext, IO_SKCTL_SKSTAT, 0x03);
-	CpuWrite(pContext, IO_IRQEN_IRQST, IRQ_TIMER_1);
-	REQUIRE(pIoData->llTimer1Cycle != CYCLE_NEVER, "leaving initialization mode did not start timer 1");
-	llTimer4Cycle = pIoData->llTimer4Cycle;
-	REQUIRE(llTimer4Cycle != CYCLE_NEVER, "leaving initialization mode did not start timer 4");
-	CpuWrite(pContext, IO_AUDF1_POT0, 0x12);
-	REQUIRE(pIoData->llTimer4Cycle == llTimer4Cycle, "writing AUDF1 moved the running timer 4");
-
-	/* Timer 1 then fires and latches its IRQST bit. */
-	pContext->pMemory[PROGRAM_ADDRESS] = 0x4c; /* JMP PROGRAM_ADDRESS */
-	pContext->pMemory[PROGRAM_ADDRESS + 1] = (u8)(PROGRAM_ADDRESS & 0xff);
-	pContext->pMemory[PROGRAM_ADDRESS + 2] = (u8)(PROGRAM_ADDRESS >> 8);
-	pContext->tCpu.pc = PROGRAM_ADDRESS;
-	pContext->tCpu.ps.i = 1;
-	_6502_Run(pContext, pIoData->llTimer1Cycle + 16);
-	REQUIRE((pContext->pMemory[IO_IRQEN_IRQST] & IRQ_TIMER_1) == 0,
-			"timer 1 did not fire (IRQST=$%02X)", pContext->pMemory[IO_IRQEN_IRQST]);
-
-	ProbeMachine_Close(&tMachine);
-	return 1;
-}
-
 static int TestXexLoaderRunsZeroPageEntryPoints(void)
 {
 	/* INIT at $0090 and RUN at $0080 have a zero high byte, so the boot loader
@@ -1101,13 +1265,16 @@ int main(int argc, char *argv[])
 	lPassed &= TestSerialOutputCompleteIsUnlatched();
 	lPassed &= TestVbiNmiIsTakenInsideAnUnfinishedNmiHandler();
 	lPassed &= TestRandomRunsWithAndWithoutAudio();
-	lPassed &= TestTimerPeriodsUseAudfZeroAsDivisorOne();
+	lPassed &= TestTimerPeriods();
+	lPassed &= TestSlowClocksStartAfterInitMode();
+	lPassed &= TestConsolCombinesKeysAndOutput();
+	lPassed &= TestSecondKeyWaitsForTheFirst();
 	lPassed &= TestSioDriveAnswersOnlyValidD1Frames();
+	lPassed &= TestSectorWriteAndCommandLine();
 	lPassed &= TestSerinReadsHaveNoSideEffects();
 	lPassed &= TestSerialOutputCompletesForAnyByte();
 	lPassed &= TestNtscGtiaReadsNtscInPalRegister();
 	lPassed &= TestPortBDirectionRegisterAndPullUps();
-	lPassed &= TestParkedTimerStartsAfterInitMode();
 	lPassed &= TestXexLoaderRunsZeroPageEntryPoints();
 
 	SDL_Quit();

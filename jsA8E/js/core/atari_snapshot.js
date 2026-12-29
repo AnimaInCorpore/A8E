@@ -199,7 +199,7 @@
             ps: CPU.getPs(machine.ctx) & 0xff,
           },
           cycleCounter: machine.ctx.cycleCounter,
-          stallCycleCounter: machine.ctx.stallCycleCounter,
+          execution: CPU.exportExecutionState(machine.ctx),
           ioCycleTimedEventCycle: machine.ctx.ioCycleTimedEventCycle,
           nmiPending: machine.ctx.nmiPending | 0,
           irqPending: machine.ctx.irqPending | 0,
@@ -322,10 +322,6 @@
       );
       machine.ctx.cycleCounter =
         typeof snapshot.cycleCounter === "number" ? snapshot.cycleCounter : 0;
-      machine.ctx.stallCycleCounter =
-        typeof snapshot.stallCycleCounter === "number"
-          ? snapshot.stallCycleCounter
-          : 0;
       machine.ctx.ioCycleTimedEventCycle = snapshot.ioCycleTimedEventCycle;
       machine.ctx.ioMasterTimedEventCycle = Infinity;
       machine.ctx.ioBeamTimedEventCycle = Infinity;
@@ -341,6 +337,12 @@
       // The IRQ line is a level derived from IRQST/IRQEN; older snapshots
       // stored an event count that could replay stale IRQs.
       if (updateIrqLine) updateIrqLine(machine.ctx);
+      // Older snapshots have no unfinished instruction, only the end of a
+      // WSYNC halt.
+      CPU.importExecutionState(
+        machine.ctx,
+        snapshot.execution || { haltEndCycle: snapshot.stallCycleCounter },
+      );
       restoreVideoState(video, snapshot.video);
       cycleTimedEventUpdate(machine.ctx);
       if (hDevice && typeof hDevice.importSnapshotState === "function") {

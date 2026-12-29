@@ -1,76 +1,20 @@
-/* global __dirname, console, require */
+/* global console, require */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const { loadMachine, resetMachine } = require("./core_machine.js");
 
 const PROGRAM_ADDRESS = 0x2000;
 
 // Loads the CPU, register defaults, and the I/O dispatcher without ROMs.
 function loadSystem() {
-  const context = {
-    console: console,
-    Math: Math,
-    Object: Object,
-    Array: Array,
-    Number: Number,
-    String: String,
-    Boolean: Boolean,
-    JSON: JSON,
-    Infinity: Infinity,
-    Uint8Array: Uint8Array,
-    Uint16Array: Uint16Array,
-    Uint32Array: Uint32Array,
-    Int16Array: Int16Array,
-    Int32Array: Int32Array,
-    Float32Array: Float32Array,
-  };
-  context.window = context;
-  context.globalThis = context;
-  vm.createContext(context);
-  for (const file of ["hw.js", "cpu_tables.js", "cpu.js", "state.js", "io.js"]) {
-    const source = fs.readFileSync(
-      path.join(__dirname, "..", "js", "core", file),
-      "utf8",
-    );
-    vm.runInContext(source, context, { filename: file });
-  }
-
-  const hw = context.window.A8EHw.createApi();
-  const CPU = context.window.A8E6502;
-  const state = context.window.A8EState.createApi({
-    CPU: CPU,
-    CYCLES_PER_LINE: hw.CYCLES_PER_LINE,
-    CYCLE_NEVER: hw.CYCLE_NEVER,
-    IO_INIT_VALUES: hw.IO_INIT_VALUES,
-    ioRegisterAddress: hw.ioRegisterAddress,
-  });
-  const noop = function () {};
-  const io = context.window.A8EIo.createApi(
-    Object.assign({}, hw, {
-      CPU: CPU,
-      pokeyAudioSync: noop,
-      pokeyAudioOnRegisterWrite: noop,
-      pokeyPotPrepareSkctlWrite: noop,
-      pokeyPotStartScan: noop,
-      pokeyRestartTimers: noop,
-      pokeySyncLfsr17: noop,
-      pokeySeroutWrite: noop,
-      pokeySerinRead: function () {
-        return 0;
-      },
-      pokeySerialInputSync: noop,
-      pokeySerialReset: noop,
-      pokeyPotUpdate: noop,
-    }),
-  );
-
-  const ctx = CPU.makeContext();
-  ctx.ioData = state.makeIoData({});
-  state.initHardwareDefaults(ctx);
-  state.installIoHandlers(ctx, io.ioAccess);
-  return { CPU: CPU, hw: hw, ctx: ctx, io: io };
+  const machine = loadMachine();
+  resetMachine(machine);
+  machine.ctx.ioData.inDrawLine = false;
+  machine.ctx.ioData.displayListFetchCycle = machine.hw.CYCLE_NEVER;
+  machine.state.initHardwareDefaults(machine.ctx);
+  machine.state.installIoHandlers(machine.ctx, machine.io.ioAccess);
+  machine.state.cycleTimedEventUpdate(machine.ctx);
+  return machine;
 }
 
 const FLAG_I = 0x04;
@@ -84,7 +28,6 @@ function executeAbsolute(system, opcode, address) {
   ctx.ram[PROGRAM_ADDRESS + 2] = (address >> 8) & 0xff;
   ctx.cpu.pc = PROGRAM_ADDRESS;
   ctx.cpu.ps |= FLAG_I;
-  ctx.stallCycleCounter = 0;
   system.CPU.executeOne(ctx);
 }
 
@@ -324,6 +267,21 @@ function testTrig3ReportsNoCartridge() {
   assert.equal(cpuRead(system, 0xd033), 0x00, "TRIG3 mirror should read 0");
 }
 
+// Bits 0-3 are open-collector lines: a pressed key or a written 1 pulls one low
+// (AHRM 6.11, 14.3).
+function testConsolCombinesKeysAndOutput() {
+  const system = loadSystem();
+  const { ctx, hw } = system;
+  cpuWrite(system, hw.IO_CONSOL, 0x00);
+  assert.equal(cpuRead(system, hw.IO_CONSOL), 0x0f, "no key down, nothing written");
+  cpuWrite(system, hw.IO_CONSOL, 0x08); // as the OS does
+  assert.equal(cpuRead(system, hw.IO_CONSOL), 0x07, "speaker bit written");
+  ctx.ram[hw.IO_CONSOL] &= ~0x04; // OPTION
+  assert.equal(cpuRead(system, hw.IO_CONSOL), 0x03, "OPTION down");
+  cpuWrite(system, hw.IO_CONSOL, 0x01);
+  assert.equal(cpuRead(system, hw.IO_CONSOL), 0x0a, "START line grounded by the output");
+}
+
 function testPokeyIrqLatchesOnlyEnabledSources() {
   const system = loadSystem();
   const hw = system.hw;
@@ -403,37 +361,9 @@ function testSerialOutputCompleteIsUnlatched() {
   assert.equal(ctx.irqPending, 0, "IRQEN=0 should release the IRQ line");
 }
 
-function testWsyncUsesTheWriteCycle() {
-  const lineStart = 0x1000;
-  // Returns the cycle the next instruction starts on after the WSYNC write.
-  function resume(opcode, startCycle) {
-    const system = loadSystem();
-    const ctx = system.ctx;
-    ctx.ioData.displayListFetchCycle = lineStart;
-    ctx.cycleCounter = lineStart + startCycle;
-    ctx.ram[PROGRAM_ADDRESS] = opcode;
-    ctx.ram[PROGRAM_ADDRESS + 1] = 0x0a;
-    ctx.ram[PROGRAM_ADDRESS + 2] = 0xd4;
-    ctx.cpu.pc = PROGRAM_ADDRESS;
-    ctx.cpu.ps |= FLAG_I;
-    system.CPU.executeOne(ctx);
-    return Math.max(ctx.cycleCounter, ctx.stallCycleCounter) - lineStart;
-  }
-  const STA = 0x8d; // writes on its 4th cycle
-  const INC = 0xee; // dummy write on the 5th cycle, final write on the 6th
-  // AHRM 4.9: a write up to cycle 103 releases the CPU on cycle 105, and the
-  // next instruction, already fetched, appears to start on cycle 104.
-  assert.equal(resume(STA, 100), 104, "STA WSYNC writing on cycle 103");
-  assert.equal(resume(STA, 101), 114 + 104, "STA WSYNC writing on cycle 104");
-  // INC WSYNC: the dummy write counts; the next instruction starts on 105.
-  assert.equal(resume(INC, 98), 105, "INC WSYNC writing on 102/103");
-  assert.equal(resume(INC, 99), 114 + 104, "INC WSYNC writing on 103/104");
-  assert.equal(resume(INC, 100), 114 + 105, "INC WSYNC writing on 104/105");
-}
-
 testPortAPowerOnState();
-testWsyncUsesTheWriteCycle();
 testPortAOutputBitsReadAsAndOfOraAndInput();
+testConsolCombinesKeysAndOutput();
 testPokeyIrqLatchesOnlyEnabledSources();
 testIrqLineIsALevelNotACount();
 testSerialOutputCompleteIsUnlatched();

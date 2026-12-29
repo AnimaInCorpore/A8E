@@ -117,7 +117,7 @@ static void PrepareInstruction(_6502_Context_t *pContext, u8 cOpcode, u8 cOperan
 	PS.d = cDecimal;
 	PS.i = 1;
 	pContext->llCycleCounter = 0;
-	pContext->llStallCycleCounter = 0;
+	pContext->ePending = CPU_PENDING_NONE;
 }
 
 static int CheckDecimalOpcode(_6502_Context_t *pContext, u8 cOpcode, int bAdd)
@@ -298,7 +298,7 @@ static void ExecuteOne(_6502_Context_t *pContext, const u8 *pBytes, u32 lLength,
 	PS.c = cCarry;
 	PS.i = 1;
 	pContext->llCycleCounter = 0;
-	pContext->llStallCycleCounter = 0;
+	pContext->ePending = CPU_PENDING_NONE;
 	_6502_Execute(pContext);
 }
 

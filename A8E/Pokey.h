@@ -68,12 +68,19 @@ void Pokey_SetSerialOutputIdle(_6502_Context_t *pContext, u8 bIdle);
    serial input IRQ for each; runs on the serial input event (AHRM 5.6). */
 void Pokey_SerialInputSync(_6502_Context_t *pContext);
 
-/* Returns the timer period in CPU cycles for timer 1/2/4. Returns 0 if disabled. */
-u64 Pokey_TimerPeriodCpuCycles(_6502_Context_t *pContext, u8 timer);
+/* PIA CB2 drives the SIO command line (AHRM 9.1). */
+void Pokey_SioCommandLine(_6502_Context_t *pContext, u8 bAsserted);
+
+/* Keys as they close and open contacts in the key matrix; bits 6 and 7 of the
+   key code are the Shift and Control state (AHRM 5.8). */
+void Pokey_KeyDown(_6502_Context_t *pContext, u8 cKeyCode);
+void Pokey_KeyUp(_6502_Context_t *pContext, u8 cKeyCode);
+void Pokey_ShiftKey(_6502_Context_t *pContext, u8 bDown);
+void Pokey_BreakKey(_6502_Context_t *pContext);
 
 void Pokey_Init(_6502_Context_t *pContext);
 void Pokey_Close(_6502_Context_t *pContext);
-void Pokey_Sync(_6502_Context_t *pContext, u64 llCycleCounter);
+void Pokey_Sync(_6502_Context_t *pContext, u64 llCycle);
 
 void Pokey_PotStartScan(_6502_Context_t *pContext);
 void Pokey_PotUpdate(_6502_Context_t *pContext);

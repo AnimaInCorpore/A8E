@@ -322,9 +322,12 @@
     }
 
     button.addEventListener("click", function () {
-      const active = button.classList.toggle("active");
+      const active = panel.hidden;
+      window.A8EUI.setToggle(button, active);
       panel.hidden = !active;
-      if (active) refreshQuickSlot();
+      if (!active) return;
+      refreshQuickSlot();
+      panel.scrollIntoView({ block: "nearest" });
     });
 
     if (saveBtn) {

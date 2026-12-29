@@ -90,11 +90,14 @@ async function testNtscMachineRunsSixtyFramesPerSecond() {
     await api.system.waitForCycles({ count: 120 * 262 * 114, timeoutMs: 20000 });
     assert.equal(await api.debug.readMemory(0xd014), 0x0f, "NTSC $D014 should read $0F");
 
+    // Waiting overshoots by up to a host frame, so count the cycles as well.
+    const cyclesBefore = (await api.debug.getCounters()).cycleCounter;
     const before = await api.debug.readMemory(0x14);
     await api.system.waitForCycles({ count: 1789773, timeoutMs: 20000 });
-    const after = await api.debug.readMemory(0x14);
-    const vbis = (after - before) & 0xff;
-    assert.ok(vbis >= 59 && vbis <= 61, "one second should run about 60 VBIs, got " + vbis);
+    const cycles = (await api.debug.getCounters()).cycleCounter - cyclesBefore;
+    const vbis = ((await api.debug.readMemory(0x14)) - before) & 0xff;
+    const frames = cycles / (262 * 114);
+    assert.ok(Math.abs(vbis - frames) <= 1, vbis + " VBIs in " + frames.toFixed(2) + " frames");
   } finally {
     await runtime.dispose();
   }

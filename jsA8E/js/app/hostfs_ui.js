@@ -2,26 +2,29 @@
   "use strict";
 
   const Util = window.A8EUtil;
+  const iconMarkup = window.A8EUI.iconMarkup;
+  const setIcon = window.A8EUI.setIcon;
+  const setToggle = window.A8EUI.setToggle;
   const HOSTFS_LOGICAL_TOTAL_SECTORS = 999;
   const HOSTFS_LOGICAL_SECTOR_SIZE = 128;
 
   // Atari 8-bit file type metadata used for icons in the file list
   const ATARI_TYPES = {
-    XEX: { icon: "fa-solid fa-bolt",        label: "Executable",  color: "#ffaa40" },
-    COM: { icon: "fa-solid fa-bolt",        label: "Executable",  color: "#ffaa40" },
-    EXE: { icon: "fa-solid fa-bolt",        label: "Executable",  color: "#ffaa40" },
-    ATR: { icon: "fa-solid fa-floppy-disk", label: "Disk Image",  color: "#5cc8ff" },
-    XFD: { icon: "fa-solid fa-floppy-disk", label: "Disk Image",  color: "#5cc8ff" },
-    CAS: { icon: "fa-solid fa-tape",        label: "Cassette",    color: "#80c0ff" },
-    CAR: { icon: "fa-solid fa-microchip",   label: "Cartridge",   color: "#c09050" },
-    ROM: { icon: "fa-solid fa-microchip",   label: "ROM",         color: "#c09050" },
-    BAS: { icon: "fa-solid fa-code",        label: "BASIC",       color: "#70e070" },
-    LST: { icon: "fa-solid fa-list",        label: "Listing",     color: "#70e070" },
-    TXT: { icon: "fa-solid fa-file-lines",  label: "Text",        color: "#c8d0d8" },
-    ASC: { icon: "fa-solid fa-file-lines",  label: "Text",        color: "#c8d0d8" },
-    DAT: { icon: "fa-solid fa-database",    label: "Data",        color: "#90a0b0" },
-    OBJ: { icon: "fa-solid fa-cube",        label: "Object",      color: "#909090" },
-    SAV: { icon: "fa-solid fa-floppy-disk", label: "Save",        color: "#70b070" },
+    XEX: { icon: "bolt", label: "Executable", color: "#ffaa40" },
+    COM: { icon: "bolt", label: "Executable", color: "#ffaa40" },
+    EXE: { icon: "bolt", label: "Executable", color: "#ffaa40" },
+    ATR: { icon: "disk", label: "Disk Image", color: "#5cc8ff" },
+    XFD: { icon: "disk", label: "Disk Image", color: "#5cc8ff" },
+    CAS: { icon: "tape", label: "Cassette",   color: "#80c0ff" },
+    CAR: { icon: "cpu",  label: "Cartridge",  color: "#c09050" },
+    ROM: { icon: "cpu",  label: "ROM",        color: "#c09050" },
+    BAS: { icon: "code", label: "BASIC",      color: "#70e070" },
+    LST: { icon: "list", label: "Listing",    color: "#70e070" },
+    TXT: { icon: "text", label: "Text",       color: "#c8d0d8" },
+    ASC: { icon: "text", label: "Text",       color: "#c8d0d8" },
+    DAT: { icon: "data", label: "Data",       color: "#90a0b0" },
+    OBJ: { icon: "cube", label: "Object",     color: "#909090" },
+    SAV: { icon: "disk", label: "Save",       color: "#70b070" },
   };
 
   function _getType(name) {
@@ -98,9 +101,12 @@
 
     // --- Toggle panel ---
     button.addEventListener("click", function () {
-      const active = button.classList.toggle("active");
+      const active = panel.hidden;
+      setToggle(button, active);
       panel.hidden = !active;
-      if (active) { refreshList(); _sizeList(); }
+      if (!active) return;
+      refreshList();
+      panel.scrollIntoView({ block: "nearest" });
     });
 
     // --- Upload files via button ---
@@ -197,14 +203,8 @@
     function _updateSortUI() {
       panel.querySelectorAll(".hostfs-sort-col[data-sort]").forEach(function (col) {
         const isActive = col.dataset.sort === sortBy;
-        col.classList.toggle("active", isActive);
-        const ic = col.querySelector(".sort-icon");
-        if (!ic) return;
-        if (isActive) {
-          ic.className = "sort-icon fa-solid " + (sortAsc ? "fa-sort-up" : "fa-sort-down");
-        } else {
-          ic.className = "sort-icon fa-solid fa-sort";
-        }
+        setToggle(col, isActive);
+        setIcon(col, !isActive ? "sort" : sortAsc ? "sort-up" : "sort-down");
       });
     }
 
@@ -285,7 +285,7 @@
       if (!files.length) {
         const empty = document.createElement("div");
         empty.className = "hostfs-empty";
-        empty.innerHTML = '<i class="fa-solid fa-inbox" style="font-size:20px;opacity:0.4"></i><br>No files in H:';
+        empty.innerHTML = iconMarkup("inbox") + "No files in H:";
         listEl.appendChild(empty);
       } else {
         files.forEach(function (info) {
@@ -347,6 +347,16 @@
         });
     }
 
+    function _createActionButton(icon, label) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "hostfs-action-btn";
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+      btn.innerHTML = iconMarkup(icon);
+      return btn;
+    }
+
     function _createRow(info) {
       const row = document.createElement("div");
       row.className = "hostfs-row" + (selected.has(info.name) ? " selected" : "");
@@ -360,6 +370,7 @@
       chk.className = "hostfs-row-chk";
       chk.checked   = selected.has(info.name);
       chk.title     = "Select " + info.name;
+      chk.setAttribute("aria-label", chk.title);
       chk.addEventListener("change", function () {
         row.classList.toggle("selected", chk.checked);
         if (chk.checked) {
@@ -375,17 +386,10 @@
       // Type icon
       const iconCell = document.createElement("span");
       iconCell.className = "hostfs-col hostfs-col-icon";
-      const typeInfo = _getType(info.name);
-      const iconEl   = document.createElement("i");
-      if (typeInfo) {
-        iconEl.className  = typeInfo.icon;
-        iconEl.style.color = typeInfo.color;
-        iconEl.title      = typeInfo.label;
-      } else {
-        iconEl.className  = "fa-solid fa-file";
-        iconEl.style.color = "#5a7088";
-      }
-      iconCell.appendChild(iconEl);
+      const typeInfo = _getType(info.name) || { icon: "file", label: "File", color: "" };
+      iconCell.innerHTML   = iconMarkup(typeInfo.icon);
+      iconCell.style.color = typeInfo.color;
+      iconCell.title       = typeInfo.label;
       row.appendChild(iconCell);
 
       // Name (split base + ext for coloring)
@@ -408,9 +412,10 @@
         nameCell.appendChild(base);
       }
       if (info.locked) {
-        const lockIcon   = document.createElement("i");
-        lockIcon.className = "fa-solid fa-lock hostfs-lock-icon";
+        const lockIcon   = document.createElement("span");
+        lockIcon.className = "hostfs-lock";
         lockIcon.title   = "Locked";
+        lockIcon.innerHTML = iconMarkup("lock");
         nameCell.appendChild(lockIcon);
       }
       row.appendChild(nameCell);
@@ -426,10 +431,8 @@
       actCell.className = "hostfs-col hostfs-col-actions";
 
       if (/\.xex$/i.test(info.name)) {
-        const runBtn = document.createElement("button");
-        runBtn.className = "hostfs-action-btn hostfs-action-run";
-        runBtn.title = "Run " + info.name + " from D1:";
-        runBtn.innerHTML = '<i class="fa-solid fa-play"></i>';
+        const runBtn = _createActionButton("play", "Run " + info.name + " from D1:");
+        runBtn.classList.add("hostfs-action-run");
         runBtn.addEventListener("click", function (e) {
           e.stopPropagation();
           _runXex(info.name, runBtn);
@@ -437,21 +440,16 @@
         actCell.appendChild(runBtn);
       }
 
-      const dlBtn   = document.createElement("button");
-      dlBtn.className = "hostfs-action-btn";
-      dlBtn.title   = "Download " + info.name;
-      dlBtn.innerHTML = '<i class="fa-solid fa-download"></i>';
+      const dlBtn = _createActionButton("download", "Download " + info.name);
       dlBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         _downloadFile(info.name);
       });
       actCell.appendChild(dlBtn);
 
-      const delBtn   = document.createElement("button");
-      delBtn.className = "hostfs-action-btn hostfs-action-del";
-      delBtn.title   = "Delete " + info.name;
-      delBtn.innerHTML = '<i class="fa-solid fa-trash"></i>';
-      delBtn.disabled  = !!info.locked;
+      const delBtn = _createActionButton("trash", "Delete " + info.name);
+      delBtn.classList.add("hostfs-action-del");
+      delBtn.disabled = !!info.locked;
       delBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         if (confirm("Delete " + info.name + "?")) {
@@ -592,7 +590,7 @@
 
     // Initial state: hidden
     panel.hidden = true;
-    button.classList.remove("active");
+    setToggle(button, false);
 
     window.addEventListener("beforeunload", function () {
       window.removeEventListener("resize", _onResize);

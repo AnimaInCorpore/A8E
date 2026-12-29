@@ -34,12 +34,13 @@
     const FIRST_VISIBLE_LINE = 8;
     const LAST_VISIBLE_LINE = 247;
 
-    const SERIAL_OUTPUT_DATA_NEEDED_CYCLES = 900;
+    // One byte is ten bits of 94 cycles at the 19200 baud of the SIO bus. A
+    // received byte is ready 19 half bits after its start bit (AHRM 5.6).
+    const SERIAL_OUTPUT_DATA_NEEDED_CYCLES = 940;
     const SERIAL_INPUT_FIRST_DATA_READY_CYCLES = 3000;
-    const SERIAL_INPUT_DATA_READY_CYCLES = 900;
+    const SERIAL_INPUT_DATA_READY_CYCLES = 940;
+    const SERIAL_INPUT_SHIFT_CYCLES = 895;
     const SIO_TURBO_EMU_MULTIPLIER = 4.0;
-    // Keep enough history to survive moderate frame delays without excessive latency.
-    const POKEY_AUDIO_MAX_CATCHUP_CYCLES = 100000;
 
     const NMI_DLI = 0x80;
     const NMI_VBI = 0x40;
@@ -138,62 +139,6 @@
     const VIEW_Y = 8;
 
     // Priority bits (from Antic.c)
-    const PRIO_BKG = 0x00;
-    const PRIO_PF0 = 0x01;
-    const PRIO_PF1 = 0x02;
-    const PRIO_PF2 = 0x04;
-    const PRIO_PF3 = 0x08;
-    const PRIO_PM0 = 0x10;
-    const PRIO_PM1 = 0x20;
-    const PRIO_PM2 = 0x40;
-    const PRIO_PM3 = 0x80;
-    const PRIO_M10_PM0 = 0x100;
-    const PRIO_M10_PM1 = 0x200;
-    const PRIO_M10_PM2 = 0x400;
-    const PRIO_M10_PM3 = 0x800;
-    const PRIORITY_TABLE_BKG_PF012 = new Uint8Array([
-      PRIO_BKG,
-      PRIO_PF0,
-      PRIO_PF1,
-      PRIO_PF2,
-    ]);
-    const PRIORITY_TABLE_BKG_PF013 = new Uint8Array([
-      PRIO_BKG,
-      PRIO_PF0,
-      PRIO_PF1,
-      PRIO_PF3,
-    ]);
-    const PRIORITY_TABLE_PF0123 = new Uint8Array([
-      PRIO_PF0,
-      PRIO_PF1,
-      PRIO_PF2,
-      PRIO_PF3,
-    ]);
-    const SCRATCH_GTIA_COLOR_TABLE = new Uint8Array(16);
-    const SCRATCH_COLOR_TABLE_A = new Uint8Array(4);
-    const SCRATCH_COLOR_TABLE_B = new Uint8Array(4);
-    const SCRATCH_BACKGROUND_TABLE = new Uint8Array(4);
-
-    // --- Minimal ANTIC mode info (ported from AtariIo.c) ---
-    const ANTIC_MODE_INFO = [
-      { lines: 0, ppb: 0 }, // 0
-      { lines: 0, ppb: 0 }, // 1 (JMP)
-      { lines: 8, ppb: 8 }, // 2
-      { lines: 10, ppb: 8 }, // 3
-      { lines: 8, ppb: 8 }, // 4
-      { lines: 16, ppb: 8 }, // 5
-      { lines: 8, ppb: 16 }, // 6
-      { lines: 16, ppb: 16 }, // 7
-      { lines: 8, ppb: 32 }, // 8
-      { lines: 4, ppb: 32 }, // 9
-      { lines: 4, ppb: 16 }, // A
-      { lines: 2, ppb: 16 }, // B
-      { lines: 1, ppb: 16 }, // C
-      { lines: 2, ppb: 8 }, // D
-      { lines: 1, ppb: 8 }, // E
-      { lines: 1, ppb: 8 }, // F
-    ];
-
     // IO register defaults (write-shadow vs read-side RAM) from AtariIo.c.
     const IO_INIT_VALUES = [
       // GTIA
@@ -302,8 +247,8 @@
       SERIAL_INPUT_FIRST_DATA_READY_CYCLES:
         SERIAL_INPUT_FIRST_DATA_READY_CYCLES,
       SERIAL_INPUT_DATA_READY_CYCLES: SERIAL_INPUT_DATA_READY_CYCLES,
+      SERIAL_INPUT_SHIFT_CYCLES: SERIAL_INPUT_SHIFT_CYCLES,
       SIO_TURBO_EMU_MULTIPLIER: SIO_TURBO_EMU_MULTIPLIER,
-      POKEY_AUDIO_MAX_CATCHUP_CYCLES: POKEY_AUDIO_MAX_CATCHUP_CYCLES,
       NMI_DLI: NMI_DLI,
       NMI_VBI: NMI_VBI,
       NMI_RESET: NMI_RESET,
@@ -384,27 +329,6 @@
       VIEW_H: VIEW_H,
       VIEW_X: VIEW_X,
       VIEW_Y: VIEW_Y,
-      PRIO_BKG: PRIO_BKG,
-      PRIO_PF0: PRIO_PF0,
-      PRIO_PF1: PRIO_PF1,
-      PRIO_PF2: PRIO_PF2,
-      PRIO_PF3: PRIO_PF3,
-      PRIO_PM0: PRIO_PM0,
-      PRIO_PM1: PRIO_PM1,
-      PRIO_PM2: PRIO_PM2,
-      PRIO_PM3: PRIO_PM3,
-      PRIO_M10_PM0: PRIO_M10_PM0,
-      PRIO_M10_PM1: PRIO_M10_PM1,
-      PRIO_M10_PM2: PRIO_M10_PM2,
-      PRIO_M10_PM3: PRIO_M10_PM3,
-      PRIORITY_TABLE_BKG_PF012: PRIORITY_TABLE_BKG_PF012,
-      PRIORITY_TABLE_BKG_PF013: PRIORITY_TABLE_BKG_PF013,
-      PRIORITY_TABLE_PF0123: PRIORITY_TABLE_PF0123,
-      SCRATCH_GTIA_COLOR_TABLE: SCRATCH_GTIA_COLOR_TABLE,
-      SCRATCH_COLOR_TABLE_A: SCRATCH_COLOR_TABLE_A,
-      SCRATCH_COLOR_TABLE_B: SCRATCH_COLOR_TABLE_B,
-      SCRATCH_BACKGROUND_TABLE: SCRATCH_BACKGROUND_TABLE,
-      ANTIC_MODE_INFO: ANTIC_MODE_INFO,
       IO_INIT_VALUES: IO_INIT_VALUES,
     };
 

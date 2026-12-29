@@ -64,7 +64,7 @@ static void ProbeMachine_ResetVideo(ProbeMachine_t *pMachine)
 	IoData_t *pIoData = pMachine->pIoData;
 
 	pContext->llCycleCounter = 100000;
-	pContext->llStallCycleCounter = 0;
+	pContext->ePending = CPU_PENDING_NONE;
 	pContext->cNmiPendingFlag = 0;
 	pContext->cIrqPendingFlag = 0;
 	pContext->AccessFunction = NULL;
@@ -76,7 +76,6 @@ static void ProbeMachine_ResetVideo(ProbeMachine_t *pMachine)
 	memset(pContext->pMemory, 0, _6502_MEMORY_SIZE);
 	memset(pContext->pShadowMemory, 0, _6502_MEMORY_SIZE);
 	memset(pIoData->tVideoData.pSdlAtariSurface->pixels, 0, PIXELS_PER_LINE * LINES_PER_SCREEN_PAL);
-	memset(pIoData->tVideoData.pPriorityData, 0, PIXELS_PER_LINE * LINES_PER_SCREEN_PAL);
 	memset(&pIoData->tDrawLineData, 0, sizeof(pIoData->tDrawLineData));
 
 	pIoData->llCycle = 0;
@@ -86,14 +85,11 @@ static void ProbeMachine_ResetVideo(ProbeMachine_t *pMachine)
 	pIoData->llSerialOutputNeedDataCycle = CYCLE_NEVER;
 	pIoData->llSerialOutputTransmissionDoneCycle = CYCLE_NEVER;
 	pIoData->llSerialInputDataReadyCycle = CYCLE_NEVER;
-	pIoData->llTimer1Cycle = CYCLE_NEVER;
-	pIoData->llTimer2Cycle = CYCLE_NEVER;
-	pIoData->llTimer4Cycle = CYCLE_NEVER;
+	pIoData->llPokeyTimerCycle = CYCLE_NEVER;
 	pIoData->bInDrawLine = 0;
 	pIoData->cCurrentDisplayListCommand = 0;
 	pIoData->lNextDisplayListLine = 8;
 	pIoData->sDisplayListAddress = 0;
-	pIoData->sRowDisplayMemoryAddress = 0x2000;
 	pIoData->sDisplayMemoryAddress = 0x2000;
 	pIoData->bFirstRowScanline = 0;
 	pIoData->tVideoData.lCurrentDisplayLine = 8;
@@ -118,7 +114,6 @@ static void ProbeMachine_PrepareModeLine(
 	pIoData->llDisplayListFetchCycle = 0;
 	pIoData->cCurrentDisplayListCommand = cMode;
 	pIoData->lNextDisplayListLine = lNextLine;
-	pIoData->sRowDisplayMemoryAddress = 0x2000;
 	pIoData->sDisplayMemoryAddress = 0x2000;
 	pIoData->bFirstRowScanline = bFirstRowScanline;
 	pIoData->tVideoData.lCurrentDisplayLine = lCurrentLine;
@@ -141,19 +136,6 @@ static u8 ProbeMachine_PixelAt(ProbeMachine_t *pMachine, u32 lLine, u32 lX)
 {
 	u8 *pPixels = (u8 *)pMachine->pIoData->tVideoData.pSdlAtariSurface->pixels;
 	return pPixels[lLine * PIXELS_PER_LINE + lX];
-}
-
-static u32 ProbeMachine_ScheduledPlayfieldDmaCount(ProbeMachine_t *pMachine)
-{
-	u32 lCount = 0;
-	u32 i;
-
-	for(i = 0; i < CYCLES_PER_LINE; i++)
-	{
-		lCount += pMachine->pIoData->tDrawLineData.aScheduledPlayfieldDma[i];
-	}
-
-	return lCount;
 }
 
 static int TestCharacterModeOriginsUseGtiaClock30(void)
@@ -259,15 +241,15 @@ static int TestMode2MidScanlineChbaseLatchSwitchesCharacterSet(void)
 	RAM[0x2000] = 0xff; /* old charset: char 0 row 0 solid */
 	RAM[0x2400] = 0x00; /* new charset: char 0 row 0 empty */
 
-	/* Prime a pending CHBASE switch ($20 -> $24) that matures at beam
-	 * cycle 58 - the fetch cycle of character cell 20 on this line
-	 * (playfield starts at cycle 18, one character per two cycles).
+	/* Prime a pending CHBASE switch ($20 -> $24) that matures on cycle 61,
+	 * where the data of character cell 20 is fetched (the first one comes
+	 * from cycle 21, then one every two cycles).
 	 */
 	pIoData->bChbaseTimingInitialized = 1;
 	pIoData->cChbaseRawValue = 0x24;
 	pIoData->cChbaseActiveValue = 0x20;
 	pIoData->cChbasePendingValue = 0x24;
-	pIoData->llChbasePendingCycle = 58;
+	pIoData->llChbasePendingCycle = 61;
 
 	AtariIoDrawLine(pContext);
 
@@ -315,58 +297,6 @@ static int TestMode5UsesOneKilobyteChbaseAlignment(void)
 		"mode 5 read $%02X; expected 1K CHBASE-aligned PF2 color $%02X",
 		ProbeMachine_PixelAt(&tMachine, 8, 96),
 		SRAM[IO_COLPF2]);
-
-	ProbeMachine_Close(&tMachine);
-	return 1;
-}
-
-static int TestMode5FetchesCharacterDataOnOddRepeatedScanlines(void)
-{
-	ProbeMachine_t tMachine = ProbeMachine_Open();
-	_6502_Context_t *pContext = tMachine.pContext;
-	IoData_t *pIoData = tMachine.pIoData;
-
-	REQUIRE(pContext != NULL, "machine open failed");
-
-	ProbeMachine_ResetVideo(&tMachine);
-	ProbeMachine_PrepareModeLine(&tMachine, 0x05, 8, 23, 0);
-	pIoData->cModeLineRowCounter = 1;
-
-	SRAM[IO_CHBASE] = 0x20;
-	pIoData->tDrawLineData.aPlayfieldLineBuffer[0] = 0x00;
-
-	AtariIoDrawLine(pContext);
-
-	REQUIRE(
-		ProbeMachine_ScheduledPlayfieldDmaCount(&tMachine) == 40,
-		"mode 5 odd repeated scanline scheduled %lu character DMA fetches instead of 40",
-		(unsigned long)ProbeMachine_ScheduledPlayfieldDmaCount(&tMachine));
-
-	ProbeMachine_Close(&tMachine);
-	return 1;
-}
-
-static int TestMode7FetchesCharacterDataOnOddRepeatedScanlines(void)
-{
-	ProbeMachine_t tMachine = ProbeMachine_Open();
-	_6502_Context_t *pContext = tMachine.pContext;
-	IoData_t *pIoData = tMachine.pIoData;
-
-	REQUIRE(pContext != NULL, "machine open failed");
-
-	ProbeMachine_ResetVideo(&tMachine);
-	ProbeMachine_PrepareModeLine(&tMachine, 0x07, 8, 23, 0);
-	pIoData->cModeLineRowCounter = 1;
-
-	SRAM[IO_CHBASE] = 0x20;
-	pIoData->tDrawLineData.aPlayfieldLineBuffer[0] = 0x00;
-
-	AtariIoDrawLine(pContext);
-
-	REQUIRE(
-		ProbeMachine_ScheduledPlayfieldDmaCount(&tMachine) == 20,
-		"mode 7 odd repeated scanline scheduled %lu character DMA fetches instead of 20",
-		(unsigned long)ProbeMachine_ScheduledPlayfieldDmaCount(&tMachine));
 
 	ProbeMachine_Close(&tMachine);
 	return 1;
@@ -500,48 +430,6 @@ static int TestHiresPriorityUsesPf2AndPf1Luminance(void)
 	return 1;
 }
 
-/* Draws the first scan line of a bitmap mode line and checks that its
- * playfield DMA runs every lStep cycles from lFirst, lCount times. */
-static int CheckBitmapDmaSlots(u8 cMode, u8 cDmactl, u32 lFirst, u32 lStep, u32 lCount)
-{
-	ProbeMachine_t tMachine = ProbeMachine_Open();
-	_6502_Context_t *pContext = tMachine.pContext;
-	u32 i;
-
-	ProbeMachine_ResetVideo(&tMachine);
-	ProbeMachine_PrepareModeLine(&tMachine, cMode, 8, 9, 1);
-	SRAM[IO_DMACTL] = cDmactl;
-	AtariIoDrawLine(pContext);
-
-	REQUIRE(ProbeMachine_ScheduledPlayfieldDmaCount(&tMachine) == lCount,
-			"mode $%02X DMACTL $%02X scheduled %lu fetches instead of %lu", cMode, cDmactl,
-			(unsigned long)ProbeMachine_ScheduledPlayfieldDmaCount(&tMachine), (unsigned long)lCount);
-	REQUIRE(tMachine.pIoData->tDrawLineData.aScheduledPlayfieldDma[lFirst - 2] == 0,
-			"mode $%02X DMACTL $%02X fetched on the name slot, cycle %lu", cMode, cDmactl,
-			(unsigned long)(lFirst - 2));
-	for(i = 0; i < lCount; i++)
-	{
-		REQUIRE(tMachine.pIoData->tDrawLineData.aScheduledPlayfieldDma[lFirst + i * lStep] == 1,
-				"mode $%02X DMACTL $%02X fetch %lu not on cycle %lu", cMode, cDmactl,
-				(unsigned long)i, (unsigned long)(lFirst + i * lStep));
-	}
-
-	ProbeMachine_Close(&tMachine);
-	return 1;
-}
-
-static int TestBitmapModesFetchOnTheBitmapSlot(void)
-{
-	/* AHRM 4.12/4.14: mapped DMA starts on cycle 28/20/12 (narrow/normal/
-	 * wide), two cycles after the character-name slot; the 48th wide fetch
-	 * on cycle 106 is virtual. */
-	return CheckBitmapDmaSlots(0x0e, 0x22, 20, 2, 40) &&
-		   CheckBitmapDmaSlots(0x0a, 0x22, 20, 4, 20) &&
-		   CheckBitmapDmaSlots(0x08, 0x22, 20, 8, 10) &&
-		   CheckBitmapDmaSlots(0x0e, 0x21, 28, 2, 32) &&
-		   CheckBitmapDmaSlots(0x0f, 0x23, 12, 2, 47);
-}
-
 static int TestGtiaMode9And11FifthPlayerMixesWithPixel(void)
 {
 	/* AHRM 6.9: the fifth player mixes with GTIA mode 9/11 pixels as if PF3
@@ -578,6 +466,7 @@ static int TestPmgDmaLinesAndVdelay(void)
 {
 	ProbeMachine_t tMachine = ProbeMachine_Open();
 	_6502_Context_t *pContext = tMachine.pContext;
+	IoData_t *pIoData = tMachine.pIoData;
 	u64 llSteal;
 
 	ProbeMachine_ResetVideo(&tMachine);
@@ -604,6 +493,15 @@ static int TestPmgDmaLinesAndVdelay(void)
 	REQUIRE(SRAM[IO_GRAFP0_P1PL] == 0x5a, "VDELAY did not hold GRAFP0 ($%02X)", SRAM[IO_GRAFP0_P1PL]);
 	StepPmgDmaCycle(&tMachine, 11, 2);
 	REQUIRE(SRAM[IO_GRAFP0_P1PL] == 0x81, "odd line did not load GRAFP0 ($%02X)", SRAM[IO_GRAFP0_P1PL]);
+
+	/* AHRM 6.5: with missile but no player DMA, GTIA loads what the CPU has on
+	 * the bus, here the opcode of the next instruction. */
+	SRAM[IO_DMACTL] = 0x04;
+	pIoData->tDrawLineData.cPmgDmactl = 0x04;
+	pContext->tCpu.pc = 0x5000;
+	RAM[0x5000] = 0xea;
+	StepPmgDmaCycle(&tMachine, 11, 2);
+	REQUIRE(SRAM[IO_GRAFP0_P1PL] == 0xea, "GRAFP0 took $%02X from the idle bus", SRAM[IO_GRAFP0_P1PL]);
 
 	ProbeMachine_Close(&tMachine);
 	return 1;
@@ -642,10 +540,9 @@ static int TestCollisionsOnlyInsideVisibleWindow(void)
 	return 1;
 }
 
-static int TestBlankLineMatchesActiveLineOrigin(void)
+static int TestBlankingAndBorder(void)
 {
-	/* Cycle c covers pixels 24 + 4c on every line; the blank line fill
-	 * starts at cycle 6 like active lines (pixel 48, not 24). */
+	/* AHRM 6.2: GTIA shows color clocks $22-$DD, two pixels each. */
 	ProbeMachine_t tMachine = ProbeMachine_Open();
 	_6502_Context_t *pContext = tMachine.pContext;
 	IoData_t *pIoData = tMachine.pIoData;
@@ -655,10 +552,287 @@ static int TestBlankLineMatchesActiveLineOrigin(void)
 	SRAM[IO_COLBK] = 0x34;
 	pIoData->bInDrawLine = 1;
 	AtariIoDrawLine(pContext);
-	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 47) == 0x00, "blank line wrote pixel 47 before cycle 6");
-	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 48) == 0x34, "blank line left pixel 48 unwritten");
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 0x22 * 2 - 1) == 0x00, "the line starts before $22");
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 0x22 * 2) == 0x34, "color clock $22 is not drawn");
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 0xdd * 2 + 1) == 0x34, "color clock $DD is not drawn");
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 0xde * 2) == 0x00, "the line ends after $DD");
 
 	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+/* Draws one mode line on line 8. The registers in pWrite (address, value,
+ * cycle) change where a CPU write on that cycle would put them. */
+typedef struct
+{
+	u16 sAddress;
+	u8 cValue;
+	u32 lCycle;
+} RegisterWrite_t;
+
+static void DrawWithWrite(ProbeMachine_t *pMachine, const RegisterWrite_t *pWrite)
+{
+	_6502_Context_t *pContext = pMachine->pContext;
+	IoData_t *pIoData = pMachine->pIoData;
+	static u8 aOpcodes[4] = {0x8d, 0, 0, 0xea}; /* STA abs, NOP */
+
+	/* STA writes on its fourth cycle; NOPs before and after it. */
+	aOpcodes[1] = (u8)pWrite->sAddress;
+	aOpcodes[2] = (u8)(pWrite->sAddress >> 8);
+	memset(&RAM[0x5000], 0xea, 0x100);
+	memcpy(&RAM[0x5000], aOpcodes, sizeof(aOpcodes));
+	pContext->tCpu.pc = 0x5000;
+	pContext->tCpu.a = pWrite->cValue;
+	pContext->llHaltStartCycle = 0;
+	pContext->llHaltEndCycle = pWrite->lCycle - 3;
+	pContext->llCycleCounter = 0;
+	pIoData->bInDrawLine = 1;
+	AtariIoDrawLine(pContext);
+}
+
+static u32 FirstChange(ProbeMachine_t *pMachine, u8 cOldColor)
+{
+	u32 lClock;
+
+	for(lClock = 0x40; lClock < 0xc0; lClock++)
+	{
+		if(ProbeMachine_PixelAt(pMachine, 8, 2 * lClock) != cOldColor)
+		{
+			return lClock;
+		}
+	}
+	return 0;
+}
+
+static int TestRegisterWritePositions(void)
+{
+	/* AHRM 6.10, Table 18: a write on cycle 65 shows at $81 (colors), $82
+	 * (priority), $83 (player graphics), $84 (GTIA mode) and $85 (position).
+	 * The line has no DMA near cycle 65: mode E from the line buffer. */
+	static const RegisterWrite_t aWrites[] = {
+		{IO_COLPF0, 0x66, 65},
+		{IO_PRIOR, 0x04, 65},
+		{IO_PRIOR, 0x40, 65},
+	};
+	static const u8 aExpected[] = {0x81, 0x82, 0x84};
+	u32 i;
+
+	for(i = 0; i < sizeof(aExpected); i++)
+	{
+		ProbeMachine_t tMachine = ProbeMachine_Open();
+		_6502_Context_t *pContext = tMachine.pContext;
+		IoData_t *pIoData = tMachine.pIoData;
+		u32 lClock;
+
+		ProbeMachine_ResetVideo(&tMachine);
+		ProbeMachine_PrepareModeLine(&tMachine, 0x0e, 8, 10, 0);
+		SRAM[IO_DMACTL] = 0x22;
+		memset(pIoData->tDrawLineData.aPlayfieldLineBuffer, 0x55, 48); /* PF0 */
+		if(aWrites[i].cValue == 0x04)
+		{
+			/* A quad-width player across $82: PRIOR 1 to 4 hides it. */
+			SRAM[IO_PRIOR] = 0x01;
+			SRAM[IO_COLPM0_TRIG2] = 0x34;
+			SRAM[IO_GRAFP0_P1PL] = 0xff;
+			SRAM[IO_SIZEP0_M0PL] = 0x03;
+			SRAM[IO_HPOSP0_M0PF] = 0x70;
+			DrawWithWrite(&tMachine, &aWrites[i]);
+			REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x81) == 0x34, "PRIOR write took effect before $82");
+			REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x82) == 0x22, "PRIOR write had no effect at $82");
+		}
+		else
+		{
+			DrawWithWrite(&tMachine, &aWrites[i]);
+			lClock = FirstChange(&tMachine, 0x22);
+			REQUIRE(lClock == aExpected[i], "write %lu showed at $%02lX instead of $%02X", i, lClock, aExpected[i]);
+		}
+		ProbeMachine_Close(&tMachine);
+	}
+
+	return 1;
+}
+
+static u8 PlayerShown(u16 sAddress, u8 cValue, u8 cHpos, u8 cGraf, u32 lClock)
+{
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+	RegisterWrite_t tWrite = {sAddress, cValue, 65};
+	u8 cColor;
+
+	ProbeMachine_ResetVideo(&tMachine);
+	ProbeMachine_PrepareModeLine(&tMachine, 0x00, 8, 10, 0);
+	SRAM[IO_COLPM0_TRIG2] = 0x34;
+	SRAM[IO_GRAFP0_P1PL] = cGraf;
+	SRAM[IO_HPOSP0_M0PF] = cHpos;
+	DrawWithWrite(&tMachine, &tWrite);
+	cColor = ProbeMachine_PixelAt(&tMachine, 8, 2 * lClock);
+	ProbeMachine_Close(&tMachine);
+	return cColor == 0x34;
+}
+
+static int TestPlayerWritePositions(void)
+{
+	/* GRAFP0 written on cycle 65 is used from $83 on, HPOSP0 from $85 on. */
+	REQUIRE(!PlayerShown(IO_GRAFP0_P1PL, 0x80, 0x82, 0x00, 0x82), "GRAFP0 write was used at $82");
+	REQUIRE(PlayerShown(IO_GRAFP0_P1PL, 0x80, 0x83, 0x00, 0x83), "GRAFP0 write was not used at $83");
+	REQUIRE(PlayerShown(IO_HPOSP0_M0PF, 0x00, 0x84, 0x80, 0x84), "HPOSP0 write removed the player at $84");
+	REQUIRE(!PlayerShown(IO_HPOSP0_M0PF, 0x00, 0x85, 0x80, 0x85), "HPOSP0 write left the player at $85");
+	REQUIRE(PlayerShown(IO_HPOSP0_M0PF, 0x85, 0x00, 0x80, 0x85), "HPOSP0 write did not show the player at $85");
+	REQUIRE(!PlayerShown(IO_HPOSP0_M0PF, 0x84, 0x00, 0x80, 0x84), "HPOSP0 write showed the player at $84");
+	return 1;
+}
+
+/* Draws a mode line filled with one byte and returns a color clock's color. */
+static u8 GtiaModePixel(u8 cInstruction, u8 cData, u8 cPrior, u8 cHscrol, u32 lClock)
+{
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+	IoData_t *pIoData = tMachine.pIoData;
+	u8 cColor;
+
+	ProbeMachine_ResetVideo(&tMachine);
+	ProbeMachine_PrepareModeLine(&tMachine, cInstruction, 8, 10, 0);
+	SRAM[IO_HSCROL] = cHscrol;
+	SRAM[IO_COLPM0_TRIG2] = 0x32;
+	SRAM[IO_COLPM1_TRIG3] = 0x34;
+	SRAM[IO_COLPM2_PAL] = 0x36;
+	SRAM[IO_COLPM3] = 0x38;
+	SRAM[IO_COLBK] = 0x50;
+	SRAM[IO_PRIOR] = cPrior;
+	memset(pIoData->tDrawLineData.aPlayfieldLineBuffer, cData, 48);
+	pIoData->bInDrawLine = 1;
+	AtariIoDrawLine(pContext);
+	cColor = ProbeMachine_PixelAt(&tMachine, 8, 2 * lClock);
+	ProbeMachine_Close(&tMachine);
+	return cColor;
+}
+
+static int TestGtiaModes(void)
+{
+	static const struct
+	{
+		const char *pName;
+		u8 cInstruction;
+		u8 cData;
+		u8 cPrior;
+		u8 cHscrol;
+		u32 lClock;
+		u8 cExpected;
+	} aCases[] = {
+		{"mode 9 first pixel", 0x0f, 0x1f, 0x40, 0, 0x30, 0x51},
+		{"mode 9 second pixel", 0x0f, 0x1f, 0x40, 0, 0x32, 0x5f},
+		{"mode 9 border", 0x0f, 0x1f, 0x40, 0, 0x2f, 0x50},
+		{"mode 11 pixel", 0x0f, 0x20, 0xc0, 0, 0x30, 0x70},
+		/* AHRM 6.9: mode 10 lags by one color clock and has a P0 border. */
+		{"mode 10 border", 0x0f, 0x11, 0x80, 0, 0x2f, 0x32},
+		{"mode 10 delay", 0x0f, 0x11, 0x80, 0, 0x30, 0x32},
+		{"mode 10 pixel", 0x0f, 0x11, 0x80, 0, 0x31, 0x34},
+		{"mode 10 last pixel", 0x0f, 0x11, 0x80, 0, 0xd0, 0x34},
+		{"mode 10 right border", 0x0f, 0x11, 0x80, 0, 0xd1, 0x32},
+		{"mode 10 playfield color", 0x0f, 0x44, 0x80, 0, 0x31, 0x22},
+		{"mode 10 background", 0x0f, 0x88, 0x80, 0, 0x31, 0x50},
+		/* Mode E sends PF1 and background for %1000: background, not PF0. */
+		{"mode 10 over mode E", 0x0e, 0x88, 0x80, 0, 0x31, 0x50},
+		{"mode 10 over mode E, PF0", 0x0e, 0x99, 0x80, 0, 0x31, 0x22},
+		/* Mode E codes: %11 becomes PF2, so the pixel is %1010. */
+		{"mode 9 over mode E", 0x0e, 0xff, 0x40, 0, 0x30, 0x5a},
+		/* An odd HSCROL mixes neighboring pixels: $1f1f shifted by two bits. */
+		{"mode 9 odd HSCROL", 0x1f, 0x1f, 0x40, 1, 0x40, 0x5c},
+		{"mode 9 even HSCROL", 0x1f, 0x1f, 0x40, 2, 0x40, 0x5f},
+	};
+	u32 i;
+
+	for(i = 0; i < sizeof(aCases) / sizeof(aCases[0]); i++)
+	{
+		u8 cColor = GtiaModePixel(aCases[i].cInstruction, aCases[i].cData, aCases[i].cPrior,
+								  aCases[i].cHscrol, aCases[i].lClock);
+
+		REQUIRE(cColor == aCases[i].cExpected, "%s: $%02X instead of $%02X", aCases[i].pName, cColor,
+				aCases[i].cExpected);
+	}
+
+	return 1;
+}
+
+static int TestHiresOffAfterGtiaMode(void)
+{
+	/* AHRM 6.8: once a GTIA mode was on, the rest of a mode F line shows as
+	 * lores with PF0-PF3 for the bit pairs. */
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+	RegisterWrite_t tWrite = {IO_PRIOR, 0x00, 65};
+
+	ProbeMachine_ResetVideo(&tMachine);
+	ProbeMachine_PrepareModeLine(&tMachine, 0x0f, 8, 10, 0);
+	SRAM[IO_PRIOR] = 0x40;
+	memset(tMachine.pIoData->tDrawLineData.aPlayfieldLineBuffer, 0xff, 48);
+	DrawWithWrite(&tMachine, &tWrite);
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x90) == 0x44, "%%11 pairs show $%02X instead of PF3",
+			ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x90));
+
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+static int TestPlayerGraphicsRunThroughBlanking(void)
+{
+	/* AHRM 6.5: the shift registers keep running, so a stuck size state is
+	 * still there on the next line, and a match reloads it. */
+	ProbeMachine_t tMachine = ProbeMachine_Open();
+	_6502_Context_t *pContext = tMachine.pContext;
+	IoData_t *pIoData = tMachine.pIoData;
+
+	ProbeMachine_ResetVideo(&tMachine);
+	ProbeMachine_PrepareModeLine(&tMachine, 0x00, 8, 12, 0);
+	SRAM[IO_COLPM0_TRIG2] = 0x34;
+	SRAM[IO_SIZEP0_M0PL] = 0x02;
+	SRAM[IO_HPOSP0_M0PF] = 0xf0; /* never matches */
+	pIoData->tGtiaOutput.aPositionsAndSizes[0] = 0xf0;
+	pIoData->tGtiaOutput.aPositionsAndSizes[8] = 0x02;
+	pIoData->tGtiaOutput.aShift[0] = 0x80;
+	pIoData->tGtiaOutput.aShiftState[0] = 0x02;
+	pIoData->bInDrawLine = 1;
+	AtariIoDrawLine(pContext);
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x40) == 0x34 && ProbeMachine_PixelAt(&tMachine, 8, 2 * 0xc0) == 0x34,
+			"a locked shift register did not fill the line");
+
+	/* A match restarts the state machine, even with empty graphics. */
+	pIoData->llDisplayListFetchCycle = pIoData->llCycle;
+	SRAM[IO_HPOSP0_M0PF] = 0x80;
+	AtariIoDrawLine(pContext);
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x80) == 0x34, "the old bit is gone before it shifts out");
+	REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x81) == 0x00, "the match did not release the shift register");
+
+	ProbeMachine_Close(&tMachine);
+	return 1;
+}
+
+static int TestMidLinePlayfieldWidth(void)
+{
+	/* AHRM 4.11: narrow to normal in mid-line extends the right side; turning
+	 * the playfield off shows the background at once. */
+	static const RegisterWrite_t aWrites[] = {{IO_DMACTL, 0x22, 65}, {IO_DMACTL, 0x20, 65}};
+	static const u8 aAtB0[] = {0x22, 0x00};
+	static const u8 aAtC8[] = {0x22, 0x00};
+	u32 i;
+
+	for(i = 0; i < 2; i++)
+	{
+		ProbeMachine_t tMachine = ProbeMachine_Open();
+		_6502_Context_t *pContext = tMachine.pContext;
+
+		ProbeMachine_ResetVideo(&tMachine);
+		ProbeMachine_PrepareModeLine(&tMachine, 0x0e, 8, 10, 0);
+		SRAM[IO_DMACTL] = 0x21;
+		memset(tMachine.pIoData->tDrawLineData.aPlayfieldLineBuffer, 0x55, 48);
+		DrawWithWrite(&tMachine, &aWrites[i]);
+		REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x38) == 0x00, "narrow playfield starts too early");
+		REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0x40) == 0x22, "narrow playfield starts too late");
+		REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0xb0) == aAtB0[i], "case %lu: wrong color at $B0", i);
+		REQUIRE(ProbeMachine_PixelAt(&tMachine, 8, 2 * 0xc8) == aAtC8[i], "case %lu: wrong color at $C8", i);
+		ProbeMachine_Close(&tMachine);
+	}
+
 	return 1;
 }
 
@@ -670,6 +844,7 @@ int main(int argc, char *argv[])
 	(void)argv;
 
 	SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+	_6502_Init();
 	SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
 	if(SDL_Init(SDL_INIT_AUDIO | SDL_INIT_VIDEO) != 0)
 	{
@@ -681,15 +856,18 @@ int main(int argc, char *argv[])
 	bOk &= TestMode2BlankAndInvertProducesInvertedSpace();
 	bOk &= TestMode2MidScanlineChbaseLatchSwitchesCharacterSet();
 	bOk &= TestMode5UsesOneKilobyteChbaseAlignment();
-	bOk &= TestMode5FetchesCharacterDataOnOddRepeatedScanlines();
-	bOk &= TestMode7FetchesCharacterDataOnOddRepeatedScanlines();
 	bOk &= TestGtiaPriorityEquations();
 	bOk &= TestHiresPriorityUsesPf2AndPf1Luminance();
-	bOk &= TestBitmapModesFetchOnTheBitmapSlot();
 	bOk &= TestGtiaMode9And11FifthPlayerMixesWithPixel();
 	bOk &= TestPmgDmaLinesAndVdelay();
 	bOk &= TestCollisionsOnlyInsideVisibleWindow();
-	bOk &= TestBlankLineMatchesActiveLineOrigin();
+	bOk &= TestBlankingAndBorder();
+	bOk &= TestRegisterWritePositions();
+	bOk &= TestPlayerWritePositions();
+	bOk &= TestGtiaModes();
+	bOk &= TestHiresOffAfterGtiaMode();
+	bOk &= TestPlayerGraphicsRunThroughBlanking();
+	bOk &= TestMidLinePlayfieldWidth();
 
 	SDL_Quit();
 
